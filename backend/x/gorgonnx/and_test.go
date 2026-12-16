@@ -48,3 +48,13 @@ func TestAndScalar(t *testing.T) {
 	got := applyBinaryOp(t, "And", a, b)
 	assert.Equal(t, true, got.Data())
 }
+
+// Shape.Eq holds for a vector and a column vector of the same length, but And
+// still has to broadcast them against each other.
+func TestAndVectorColumn(t *testing.T) {
+	a := tensor.New(tensor.WithShape(2), tensor.WithBacking([]bool{true, false}))
+	b := tensor.New(tensor.WithShape(2, 1), tensor.WithBacking([]bool{false, true}))
+	got := applyBinaryOp(t, "And", a, b)
+	assert.Equal(t, tensor.Shape{2, 2}, got.Shape())
+	assert.Equal(t, []bool{false, false, true, false}, got.Data())
+}

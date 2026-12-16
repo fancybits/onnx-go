@@ -2,6 +2,7 @@ package gorgonnx
 
 import (
 	"errors"
+	"fmt"
 
 	"github.com/owulveryck/onnx-go"
 	"gorgonia.org/gorgonia"
@@ -24,7 +25,7 @@ func newMaxpool() operator {
 type maxpool struct {
 	padding     string
 	dilation    []int
-	pad         []int
+	pad         []int // as gorgonia lays it out: end then begin, for each axis
 	stride      []int
 	kernelShape tensor.Shape
 	ceilMode    bool
@@ -108,7 +109,10 @@ func (c *maxpool) init(o onnx.Operation) error {
 	if err != nil {
 		return err
 	}
-	c.initPads(o)
+	err = c.initPads(o)
+	if err != nil {
+		return err
+	}
 	c.initStrides(o)
 	err = c.initDivInt(o)
 	if err != nil {
@@ -164,21 +168,24 @@ func (c *maxpool) initKernelShape(o onnx.Operation) error {
 	return nil
 }
 
-func (c *maxpool) initPads(o onnx.Operation) {
+func (c *maxpool) initPads(o onnx.Operation) error {
 	c.pad = []int{0, 0, 0, 0}
 	pad, ok := o.Attributes["pads"]
 	if ok {
 		if pad, ok := pad.([]int64); ok {
-			for i, v := range pad {
-				c.pad[i] = int(v)
+			// ONNX lists every begin and then every end: [top, left, bottom,
+			// right]. Gorgonia takes pairs per axis and offsets the window by
+			// the second of each, which makes that one the begin.
+			if len(pad) != 4 {
+				return fmt.Errorf("maxpool: expected 4 pads, got %d", len(pad))
 			}
-			if len(pad) == 2 {
-				for i := 0; i < 2; i++ {
-					c.pad[i] = int(pad[i])
-				}
+			for axis := 0; axis < 2; axis++ {
+				c.pad[2*axis] = int(pad[axis+2])
+				c.pad[2*axis+1] = int(pad[axis])
 			}
 		}
 	}
+	return nil
 }
 
 func (c *maxpool) initStrides(o onnx.Operation) {

@@ -113,6 +113,7 @@ func (l *loop) apply(g *Graph, ns ...*Node) error {
 	for t := 0; t < m; t++ {
 		child := NewGraph()
 		child.exprgraph = g.exprgraph
+		child.opset = g.opset
 
 		info, err := l.body.Decode(child)
 		if err != nil {

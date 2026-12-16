@@ -56,11 +56,11 @@ func broadcastIndex(coords []int, shape tensor.Shape) int {
 	return idx
 }
 
-func TestBroadcast1D(t *testing.T) {
+func TestBroadcast(t *testing.T) {
 	for _, tc := range []struct {
-		other, oneD, want tensor.Shape
+		a, b, want tensor.Shape
 	}{
-		// No dimension of the other operand equals the 1-D operand's. This is
+		// No dimension of the first operand equals the 1-D operand's. This is
 		// the layer-norm scale in Keras 3.16 exports.
 		{tensor.Shape{1, 1}, tensor.Shape{32}, tensor.Shape{1, 32}},
 		{tensor.Shape{4, 1}, tensor.Shape{2}, tensor.Shape{4, 2}},
@@ -74,8 +74,13 @@ func TestBroadcast1D(t *testing.T) {
 		{tensor.Shape{2, 3}, tensor.Shape{3}, tensor.Shape{2, 3}},
 		{tensor.Shape{2, 4, 5, 3}, tensor.Shape{3}, tensor.Shape{2, 4, 5, 3}},
 		{tensor.Shape{2, 3}, tensor.Shape{1}, tensor.Shape{2, 3}},
+		// Two vectors.
+		{tensor.Shape{3}, tensor.Shape{1}, tensor.Shape{3}},
+		// Ranks that differ by more than one.
+		{tensor.Shape{2, 3, 4, 5}, tensor.Shape{4, 5}, tensor.Shape{2, 3, 4, 5}},
+		{tensor.Shape{2, 3, 1, 5}, tensor.Shape{4, 1}, tensor.Shape{2, 3, 4, 5}},
 	} {
-		for _, shapes := range [][2]tensor.Shape{{tc.other, tc.oneD}, {tc.oneD, tc.other}} {
+		for _, shapes := range [][2]tensor.Shape{{tc.a, tc.b}, {tc.b, tc.a}} {
 			a, b := shapes[0], shapes[1]
 			t.Run(fmt.Sprintf("%v-%v", a, b), func(t *testing.T) {
 				shape, got, err := subBroadcast(a, b)

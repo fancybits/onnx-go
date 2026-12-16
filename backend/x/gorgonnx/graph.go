@@ -21,6 +21,13 @@ type Graph struct {
 	vmType    string // the VM kind g.m was compiled as, so a kind change recompiles
 	roots     []int64
 	groups    [][]*Node // a reference of all the nodes that belongs to a group
+	opset     int64     // default-domain operator set version, 0 if the model did not say
+}
+
+// opsetBefore reports whether the model declares a default operator set older
+// than version. A graph assembled without one follows the current semantics.
+func (g *Graph) opsetBefore(version int64) bool {
+	return g.opset != 0 && g.opset < version
 }
 
 // SetVM used by the backend
@@ -50,6 +57,8 @@ func (g *Graph) CheckOpset(domain string, version int64) error {
 	case onnx.DefaultOpsetDomain:
 		// The default set has always been accepted at any version; an
 		// operator this backend lacks is reported when it is reached.
+		// The version is kept for operators whose meaning depends on it.
+		g.opset = version
 		return nil
 	case mlDomain:
 		if version < mlOpsetMin || version > mlOpsetMax {

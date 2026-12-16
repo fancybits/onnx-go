@@ -28,8 +28,9 @@ func TestSoftmax_LargeNumbers(t *testing.T) {
 		Name:       "Softmax",
 		Attributes: nil,
 	}, output)
+	axis := 1
 	s := &stableSoftmax{
-		axis: 1,
+		axis: &axis,
 	}
 	s.apply(g, output.(*Node))
 	err := g.Run()

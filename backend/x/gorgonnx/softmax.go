@@ -2,13 +2,15 @@ package gorgonnx
 
 import (
 	"errors"
+	"fmt"
 
 	"github.com/owulveryck/onnx-go"
 	"gorgonia.org/gorgonia"
+	"gorgonia.org/tensor"
 )
 
 type stableSoftmax struct {
-	axis int
+	axis *int // nil when the model leaves it to the default
 }
 
 func init() {
@@ -26,76 +28,83 @@ func (s *stableSoftmax) apply(g *Graph, ns ...*Node) error {
 	if err != nil {
 		return err
 	}
-	a := children[0].gorgoniaNode
-	coerced, err := coerceInto2D(a, s.axis)
-	if err != nil {
+	x := children[0].gorgoniaNode
+	rank := len(x.Shape())
+
+	// Before opset 13 the axis only said where to split the shape in two, and
+	// everything from there on was normalized together. Since then it names
+	// the one dimension to normalize over.
+	flatten := g.opsetBefore(13)
+	axis := -1
+	if flatten {
+		axis = 1
+	}
+	if s.axis != nil {
+		axis = *s.axis
+	}
+	if axis < -rank || axis >= rank {
+		return fmt.Errorf("softmax: axis %d out of range for shape %v", axis, x.Shape())
+	}
+	if axis < 0 {
+		axis += rank
+	}
+
+	if flatten || axis == rank-1 {
+		n.gorgoniaNode, err = softmaxFrom(x, axis)
 		return err
 	}
-	stableCoerced, err := stabilizeNode(coerced)
-	if err != nil {
+
+	// Swapping two dimensions is its own inverse.
+	perm := make([]int, rank)
+	for i := range perm {
+		perm[i] = i
+	}
+	perm[axis], perm[rank-1] = rank-1, axis
+	if x, err = gorgonia.Transpose(x, perm...); err != nil {
 		return err
 	}
-	var exp, sum *gorgonia.Node
-	if exp, err = gorgonia.Exp(stableCoerced); err == nil {
-		axis := 1
-		if exp.IsScalar() {
-			axis = 0
-		}
-		if sum, err = gorgonia.Sum(exp, axis); err == nil {
-			if sum.IsScalar() {
-				tmp, err := gorgonia.HadamardDiv(exp, sum)
-				if err != nil {
-					return err
-				}
-				n.gorgoniaNode, err = gorgonia.Reshape(tmp, children[0].gorgoniaNode.Shape())
-				return err
-			}
-			a, b, err := gorgonia.Broadcast(exp, sum, gorgonia.NewBroadcastPattern(nil, []byte{1}))
-			if err != nil {
-				return err
-			}
-			tmp, err := gorgonia.HadamardDiv(a, b)
-			if err != nil {
-				return err
-			}
-			n.gorgoniaNode, err = gorgonia.Reshape(tmp, children[0].gorgoniaNode.Shape())
-			return err
-		}
+	if x, err = softmaxFrom(x, rank-1); err != nil {
 		return err
 	}
+	n.gorgoniaNode, err = gorgonia.Transpose(x, perm...)
 	return err
 }
 
-// coerceInto2D does a reshape of the node following this rule:
-// For an arbitrary n-dimensional tensor input \in [a_0, a_1, ..., a_{k-1}, a_k, ..., a_{n-1}]
-// and k is the axis provided, then input will be coerced into a 2-dimensional tensor
-// with dimensions [a_0 * ... * a_{k-1}, a_k * ... * a_{n-1}].
-// For the default case where axis=1,
-// this means the input tensor will be coerced into a 2D tensor of dimensions [a_0, a_1 * ... * a_{n-1}],
-// where a_0 is often the batch size.
-// In this situation, we must have a_0 = N and a_1 * ... * a_{n-1} = D.
-// Each of these dimensions must be matched correctly, or else the operator will throw errors.
-func coerceInto2D(n *gorgonia.Node, k int) (*gorgonia.Node, error) {
-	if len(n.Shape()) == 2 {
-		return n, nil
+// softmaxFrom normalizes x over all of its dimensions from axis on, taken
+// together.
+func softmaxFrom(x *gorgonia.Node, axis int) (*gorgonia.Node, error) {
+	shape := x.Shape()
+	coerced, err := gorgonia.Reshape(x, []int{
+		tensor.Shape(shape[:axis]).TotalSize(),
+		tensor.Shape(shape[axis:]).TotalSize(),
+	})
+	if err != nil {
+		return nil, err
 	}
-	if k > len(n.Shape()) {
-		return nil, errors.New("softmax cannot be applied on an axis > len(shape()) of the input")
+	stable, err := stabilizeNode(coerced)
+	if err != nil {
+		return nil, err
 	}
-	row := 1
-	col := 1
-	for i, shape := range n.Shape() {
-		if i < k {
-			row = row * shape
-		} else {
-			col = col * shape
+	exp, err := gorgonia.Exp(stable)
+	if err != nil {
+		return nil, err
+	}
+	sum, err := gorgonia.Sum(exp, 1)
+	if err != nil {
+		return nil, err
+	}
+	if !sum.IsScalar() {
+		if exp, sum, err = gorgonia.Broadcast(exp, sum, gorgonia.NewBroadcastPattern(nil, []byte{1})); err != nil {
+			return nil, err
 		}
 	}
-	return gorgonia.Reshape(n, []int{row, col})
+	out, err := gorgonia.HadamardDiv(exp, sum)
+	if err != nil {
+		return nil, err
+	}
+	return gorgonia.Reshape(out, shape)
 }
 
-// stabilize a node consits of subtracting the max value from every row
-// this function returns an error is the input is not a tensor or a matrix
 func stabilizeNode(n *gorgonia.Node) (*gorgonia.Node, error) {
 	if len(n.Shape()) != 2 {
 		return nil, errors.New("can only stabilize a vector or a matrix")
@@ -124,13 +133,13 @@ func stabilizeNode(n *gorgonia.Node) (*gorgonia.Node, error) {
 func (s *stableSoftmax) init(o onnx.Operation) error {
 	axis, ok := o.Attributes["axis"]
 	if !ok {
-		s.axis = 1
 		return nil
 	}
-	err := errors.New("axis in not an int")
-	if axis, ok := axis.(int64); ok {
-		s.axis = int(axis)
-		err = nil
+	v, ok := axis.(int64)
+	if !ok {
+		return errors.New("softmax: axis is not an int64")
 	}
-	return err
+	a := int(v)
+	s.axis = &a
+	return nil
 }

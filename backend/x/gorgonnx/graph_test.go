@@ -19,8 +19,9 @@ func TestGraph_badnode(t *testing.T) {
 	g.AddNode(output)
 	g.SetWeightedEdge(g.NewWeightedEdge(output, input, 0))
 	input.(*Node).SetTensor(inputT)
+	axis := 1
 	s := &stableSoftmax{
-		axis: 1,
+		axis: &axis,
 	}
 	s.apply(g, output.(*Node))
 	err := g.Run()
