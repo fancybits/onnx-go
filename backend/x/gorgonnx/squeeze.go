@@ -5,7 +5,6 @@ import (
 	"fmt"
 
 	"github.com/owulveryck/onnx-go"
-	"gorgonia.org/gorgonia"
 )
 
 // Specifications: https://github.com/onnx/onnx/blob/master/docs/Operators.md#Squeeze
@@ -66,17 +65,10 @@ func (a *squeeze) apply(g *Graph, ns ...*Node) error {
 				numAxes++
 			}
 		}
-		// Scalar, we need to keep at least 1 axe
-		if numAxes == tensor.Dims() {
-			dims = []int{1}
-		} else {
-			dims = make([]int, tensor.Dims()-numAxes)
-			index := 0
-			for _, v := range shape {
-				if v != 1 {
-					dims[index] = v
-					index++
-				}
+		dims = make([]int, 0, tensor.Dims()-numAxes)
+		for _, v := range shape {
+			if v != 1 {
+				dims = append(dims, v)
 			}
 		}
 	} else {
@@ -107,10 +99,7 @@ func (a *squeeze) apply(g *Graph, ns ...*Node) error {
 		}
 	}
 
-	var err error
-	n.gorgoniaNode, err = gorgonia.Reshape(tensor, dims)
-
-	return err
+	return reshapeNodeTo(g, n, children[0], dims)
 }
 
 func (a *squeeze) init(o onnx.Operation) error {

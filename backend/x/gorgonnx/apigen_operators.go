@@ -29,6 +29,10 @@ func (a *hadamardProd) apply(g *Graph, n ...*Node) error {
 		return err
 	}
 
+	if foldIntegers(g, n[0], children, tensor.Mul) {
+		return nil
+	}
+
 	x, y, err := broadcast(children[0], children[1])
 	if err != nil {
 		var notImpl *onnx.ErrNotImplemented
@@ -64,6 +68,10 @@ func (a *hadamardDiv) apply(g *Graph, n ...*Node) error {
 	err := checkCondition(children, 2)
 	if err != nil {
 		return err
+	}
+
+	if foldIntegers(g, n[0], children, tensor.Div) {
+		return nil
 	}
 
 	x, y, err := broadcast(children[0], children[1])
@@ -103,20 +111,8 @@ func (a *sub) apply(g *Graph, n ...*Node) error {
 		return err
 	}
 
-	// Constant folding for integer types only (shape computations).
-	// Both operands must be compile-time constants: an integer graph input has
-	// a tensor bound to it as well, and folding that would freeze one run's
-	// data into the graph.
-	xTensor := constTensorFromNode(children[0])
-	yTensor := constTensorFromNode(children[1])
-	if xTensor != nil && yTensor != nil && isIntegerTensor(xTensor) && isIntegerTensor(yTensor) {
-		result, err := tensor.Sub(xTensor, yTensor)
-		if err == nil {
-			n[0].t = result
-			n[0].constant = true
-			n[0].gorgoniaNode = gorgonia.NodeFromAny(g.exprgraph, result, gorgonia.WithName(getUniqNodeName("sub_const")))
-			return nil
-		}
+	if foldIntegers(g, n[0], children, tensor.Sub) {
+		return nil
 	}
 
 	x, y, err := broadcast(children[0], children[1])
@@ -156,20 +152,8 @@ func (a *add) apply(g *Graph, n ...*Node) error {
 		return err
 	}
 
-	// Constant folding for integer types only (shape computations).
-	// Both operands must be compile-time constants: an integer graph input has
-	// a tensor bound to it as well, and folding that would freeze one run's
-	// data into the graph.
-	xTensor := constTensorFromNode(children[0])
-	yTensor := constTensorFromNode(children[1])
-	if xTensor != nil && yTensor != nil && isIntegerTensor(xTensor) && isIntegerTensor(yTensor) {
-		result, err := tensor.Add(xTensor, yTensor)
-		if err == nil {
-			n[0].t = result
-			n[0].constant = true
-			n[0].gorgoniaNode = gorgonia.NodeFromAny(g.exprgraph, result, gorgonia.WithName(getUniqNodeName("add_const")))
-			return nil
-		}
+	if foldIntegers(g, n[0], children, tensor.Add) {
+		return nil
 	}
 
 	x, y, err := broadcast(children[0], children[1])
@@ -465,37 +449,6 @@ func (a *log2) apply(g *Graph, n ...*Node) error {
 }
 
 func (a *log2) init(o onnx.Operation) error {
-	return nil
-}
-
-type relu struct{}
-
-func init() {
-	register("Relu", newrelu)
-}
-
-func newrelu() operator {
-	return &relu{}
-}
-
-func (a *relu) apply(g *Graph, n ...*Node) error {
-	if len(n) != 1 {
-		return errors.New("wrong number of input nodes")
-	}
-	children := getOrderedChildren(g.g, n[0])
-	err := checkCondition(children, 1)
-	if err != nil {
-		return err
-	}
-
-	n[0].gorgoniaNode, err = gorgonia.Rectify(
-		children[0].gorgoniaNode,
-	)
-
-	return err
-}
-
-func (a *relu) init(o onnx.Operation) error {
 	return nil
 }
 

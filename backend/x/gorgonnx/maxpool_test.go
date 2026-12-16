@@ -3,51 +3,23 @@ package gorgonnx
 import (
 	"testing"
 
-	onnx "github.com/owulveryck/onnx-go"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
-//https://stackoverflow.com/questions/37674306/what-is-the-difference-between-same-and-valid-padding-in-tf-nn-max-pool-of-t
-//
-func TestMaxpool_SAME(t *testing.T) {
-	maxpoolOp := &maxpool{}
-	operation := onnx.Operation{
-		Attributes: map[string]interface{}{
-			"auto_pad":     "SAME_UPPER",
-			"kernel_shape": []int64{2, 2},
-			"strides":      []int64{2, 2},
-		},
-	}
-	err := maxpoolOp.init(operation)
-	if err != nil {
-		t.Fatal(err)
-	}
-	maxpoolOp.computePadding([]int{1, 1, 2, 3})
-	if maxpoolOp.pad[0] != 0 ||
-		maxpoolOp.pad[1] != 0 ||
-		maxpoolOp.pad[2] != 1 ||
-		maxpoolOp.pad[3] != 0 {
-		t.Fail()
-	}
-
-}
-func TestMaxpool_VALID(t *testing.T) {
-	maxpoolOp := &maxpool{}
-	operation := onnx.Operation{
-		Attributes: map[string]interface{}{
-			"auto_pad":     "VALID",
-			"kernel_shape": []int64{2, 2},
-			"strides":      []int64{2, 2},
-		},
-	}
-	err := maxpoolOp.init(operation)
-	if err != nil {
-		t.Fatal(err)
-	}
-	maxpoolOp.computePadding([]int{1, 1, 2, 3})
-	if maxpoolOp.pad[0] != 0 ||
-		maxpoolOp.pad[1] != 0 ||
-		maxpoolOp.pad[2] != 0 ||
-		maxpoolOp.pad[3] != 0 {
-		t.Fail()
+// https://stackoverflow.com/questions/37674306/what-is-the-difference-between-same-and-valid-padding-in-tf-nn-max-pool-of-t
+func TestWindowAutoPad(t *testing.T) {
+	for _, tc := range []struct {
+		autoPad    string
+		begin, end []int
+	}{
+		{"SAME_UPPER", []int{0, 0}, []int{0, 1}},
+		{"SAME_LOWER", []int{0, 1}, []int{0, 0}},
+		{"VALID", []int{0, 0}, []int{0, 0}},
+	} {
+		w := window{autoPad: tc.autoPad, kernel: []int{2, 2}, stride: []int{2, 2}}
+		require.NoError(t, w.resolve([]int{2, 3}))
+		assert.Equal(t, tc.begin, w.begin, tc.autoPad)
+		assert.Equal(t, tc.end, w.end, tc.autoPad)
 	}
 }

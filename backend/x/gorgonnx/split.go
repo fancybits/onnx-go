@@ -10,16 +10,18 @@ import (
 
 // https://github.com/onnx/onnx/blob/main/docs/Operators.md#Split
 //
-// Equal-split form only (opset 13+): axis attribute, N outputs, no
-// split-sizes input, no pre-opset-13 split attribute. Any other form fails
-// loudly at graph-build time.
+// The sizes come from the split input (opset 13 and later) or the split
+// attribute (before that). Without either the outputs are equal, except that
+// the num_outputs attribute (opset 18) allows a smaller last one.
 
 func init() {
 	register("Split", newSplit)
 }
 
 type split struct {
-	axis int
+	axis        int
+	sizes       []int
+	allowUneven bool
 }
 
 func newSplit() operator {
@@ -35,30 +37,66 @@ func (s *split) init(o onnx.Operation) error {
 		}
 		s.axis = int(i)
 	}
-	if _, ok := o.Attributes["split"]; ok {
-		return &onnx.ErrNotImplemented{
-			Operator:      "Split",
-			AttributeName: "split",
-			Message:       "split: pre-opset-13 variable-size split (split attribute) is not supported, only equal-split is",
+	_, s.allowUneven = o.Attributes["num_outputs"]
+	var err error
+	s.sizes, err = intsAttribute(o, "split")
+	return err
+}
+
+// outputSizes returns the size of each output along the split axis, and
+// whether that is fixed at compile time.
+func (s *split) outputSizes(sizesNode *Node, dim, outputs int) ([]int, bool, error) {
+	sizes, isConst := s.sizes, true
+	if sizesNode != nil {
+		// The sizes determine the output shapes, so they have to be readable
+		// at build time whatever their provenance.
+		t := staticTensorFromNode(sizesNode)
+		if t == nil {
+			return nil, false, &onnx.ErrNotImplemented{
+				Operator: "Split",
+				Message:  "split: the sizes are not known at graph build time",
+			}
+		}
+		sizes, isConst = nil, isConstNode(sizesNode)
+		for _, v := range tensorToInt64Slice(t) {
+			sizes = append(sizes, int(v))
 		}
 	}
-	return nil
+	if sizes == nil {
+		if dim%outputs != 0 && !s.allowUneven {
+			return nil, false, fmt.Errorf("split: dimension of size %d not divisible by %d outputs", dim, outputs)
+		}
+		size, left := ceilDivInt(dim, outputs), dim
+		for i := 0; i < outputs; i++ {
+			if left < size {
+				size = left
+			}
+			sizes = append(sizes, size)
+			left -= size
+		}
+		return sizes, true, nil
+	}
+	total := 0
+	for _, size := range sizes {
+		if size < 0 {
+			return nil, false, fmt.Errorf("split: negative size in %v", sizes)
+		}
+		total += size
+	}
+	if len(sizes) != outputs || total != dim {
+		return nil, false, fmt.Errorf("split: sizes %v do not fit %d outputs of a dimension of size %d", sizes, outputs, dim)
+	}
+	return sizes, isConst, nil
 }
 
 func (s *split) apply(g *Graph, ns ...*Node) error {
 	// All outputs share an identical edge to the single data input, so any
 	// of the output nodes yields the same children slice.
-	children := getOrderedChildren(g.g, ns[0])
-	if len(children) != 1 {
-		return &onnx.ErrNotImplemented{
-			Operator: "Split",
-			Message:  fmt.Sprintf("split: variable-size split (split-sizes input) is not supported, only equal-split is (want 1 input, have %d)", len(children)),
-		}
-	}
-	if err := checkForNil(children); err != nil {
-		return err
-	}
+	children := getChildrenByInputIndex(g.g, ns[0])
 	data := children[0]
+	if data == nil || data.gorgoniaNode == nil {
+		return fmt.Errorf("split: data input is missing")
+	}
 
 	var shape tensor.Shape
 	if t := constTensorFromNode(data); t != nil {
@@ -73,11 +111,10 @@ func (s *split) apply(g *Graph, ns ...*Node) error {
 	if axis < 0 || axis >= len(shape) {
 		return fmt.Errorf("split: axis %d out of range for rank %d", s.axis, len(shape))
 	}
-	n := len(ns)
-	if shape[axis]%n != 0 {
-		return fmt.Errorf("split: dimension %d (size %d) not divisible by %d outputs", axis, shape[axis], n)
+	sizes, sizesConst, err := s.outputSizes(children[1], shape[axis], len(ns))
+	if err != nil {
+		return err
 	}
-	size := shape[axis] / n
 
 	// Fold only a genuine constant. A node carrying a tensor is not evidence
 	// of one: a graph input carries a placeholder, which SetInput may already
@@ -88,9 +125,11 @@ func (s *split) apply(g *Graph, ns ...*Node) error {
 	if isConstNode(data) {
 		dataTensor = data.t
 	}
+	start := 0
 	for i, out := range ns {
-		starts := []int64{int64(i * size)}
-		ends := []int64{int64((i + 1) * size)}
+		starts := []int64{int64(start)}
+		start += sizes[i]
+		ends := []int64{int64(start)}
 		axes := []int64{int64(axis)}
 		steps := []int64{1}
 		if dataTensor != nil {
@@ -103,11 +142,10 @@ func (s *split) apply(g *Graph, ns ...*Node) error {
 				return fmt.Errorf("split constant: %w", err)
 			}
 			out.t = result
-			out.MarkConst()
+			out.constant = sizesConst
 			out.gorgoniaNode = gorgonia.NodeFromAny(g.exprgraph, result, gorgonia.WithName(getUniqNodeName("split_const")))
 		} else {
 			op := &sliceOp{starts: starts, ends: ends, axes: axes, steps: steps}
-			var err error
 			out.gorgoniaNode, err = gorgonia.ApplyOp(op, data.gorgoniaNode)
 			if err != nil {
 				return err

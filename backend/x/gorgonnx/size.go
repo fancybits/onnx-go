@@ -2,7 +2,6 @@ package gorgonnx
 
 import (
 	"github.com/owulveryck/onnx-go"
-	"gorgonia.org/gorgonia"
 	"gorgonia.org/tensor"
 )
 
@@ -38,16 +37,9 @@ func (s *sizeOp) apply(g *Graph, ns ...*Node) error {
 	// Calculate total size
 	totalSize := int64(shape.TotalSize())
 
-	// Create a 0-dimensional tensor (scalar) with the size
-	// ONNX Size returns a tensor with shape (1,) containing int64
-	result := tensor.New(tensor.WithShape(1), tensor.WithBacking([]int64{totalSize}))
-
-	// Set both t (for immediate access in shape computations) and gorgoniaNode (for graph execution).
 	// Like Shape, the result is unconditionally a compile-time constant: it is
 	// derived from the input's static shape, which is fixed per graph build.
-	n.t = result
-	n.constant = true
-	n.gorgoniaNode = gorgonia.NodeFromAny(g.exprgraph, result, gorgonia.WithName(getUniqNodeName("size")))
+	n.setConstant(g, tensor.New(tensor.FromScalar(totalSize)), "size")
 	return nil
 }
 

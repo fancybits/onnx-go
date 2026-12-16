@@ -4,7 +4,6 @@ import (
 	"fmt"
 
 	"github.com/owulveryck/onnx-go"
-	"gorgonia.org/gorgonia"
 )
 
 // SPEC: https://github.com/onnx/onnx/blob/master/docs/Operators.md#Unsqueeze
@@ -85,9 +84,7 @@ func (a *unsqueeze) apply(g *Graph, ns ...*Node) error {
 		}
 	}
 
-	var err error
-	n.gorgoniaNode, err = gorgonia.Reshape(tensor, dims)
-	return err
+	return reshapeNodeTo(g, n, children[0], dims)
 }
 
 func (a *unsqueeze) init(o onnx.Operation) error {

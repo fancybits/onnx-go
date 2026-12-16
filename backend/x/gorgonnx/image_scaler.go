@@ -1,19 +1,18 @@
 package gorgonnx
 
 import (
-	"encoding/binary"
 	"errors"
+	"fmt"
 	"hash"
-	"hash/fnv"
 
 	"github.com/chewxy/hm"
 	"github.com/owulveryck/onnx-go"
 	"gorgonia.org/gorgonia"
 	"gorgonia.org/tensor"
-	"gorgonia.org/tensor/native"
 )
 
 type imageScaler struct {
+	pureOp
 	bias  []float32
 	scale float32
 }
@@ -39,67 +38,27 @@ func (i *imageScaler) Do(values ...gorgonia.Value) (gorgonia.Value, error) {
 	if len(values) != i.Arity() {
 		return nil, errors.New("bad arity for fastBatchnorm")
 	}
-	x, ok := values[0].(*tensor.Dense)
-	if !ok {
-		return nil, errors.New("only dense are supported")
-	}
-	var err error
-	s := make([]int, len(x.Shape()))
-	copy(s, x.Shape())
-	err = x.Reshape(s[1:]...)
+	x, err := denseValue(values[0])
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("imageScaler: %w", err)
 	}
-	defer func() {
-		err := x.Reshape(s...)
-		if err != nil {
-			panic(err)
-		}
-	}()
-	vals, err := native.Tensor3F32(x)
-	if err != nil {
-		return nil, err
+	if x.Dtype() != tensor.Float32 || x.Dims() != 4 || x.Shape()[1] != len(i.bias) {
+		return nil, fmt.Errorf("imageScaler: unexpected input %v%v for %d channels", x.Dtype(), x.Shape(), len(i.bias))
 	}
-	for c := 0; c < len(vals); c++ {
-		bias := i.bias[c]
-		for h := 0; h < len(vals[c]); h++ {
-			for w := 0; w < len(vals[c][h]); w++ {
-				x := vals[c][h][w]
-				vals[c][h][w] = i.scale*x + bias
-			}
-		}
+	out := tensor.New(tensor.WithShape(x.Shape().Clone()...), tensor.Of(tensor.Float32))
+	src, dst := x.Float32s(), out.Float32s()
+	plane := x.Shape()[2] * x.Shape()[3]
+	for k, v := range src {
+		dst[k] = i.scale*v + i.bias[k/plane%len(i.bias)]
 	}
-	return x, nil
-
-	panic("not implemented")
+	return out, nil
 }
 
-func (i *imageScaler) ReturnsPtr() bool {
-	return true
-}
-
-func (i *imageScaler) CallsExtern() bool {
-	return false
-}
-
-func (i *imageScaler) OverwritesInput() int {
-	return 0
-}
-
-func (i *imageScaler) WriteHash(h hash.Hash) {
-	if err := binary.Write(h, binary.LittleEndian, []byte(`imageScaler`)); err != nil {
-		panic(err)
-	}
-}
-
-func (i *imageScaler) Hashcode() uint32 {
-	h := fnv.New32a()
-	i.WriteHash(h)
-	return h.Sum32()
-}
+func (i *imageScaler) WriteHash(h hash.Hash) { writeString(h, i) }
+func (i *imageScaler) Hashcode() uint32      { return hashString(i) }
 
 func (i *imageScaler) String() string {
-	return "imageScaler"
+	return fmt.Sprintf("ImageScaler(%v, %v)", i.scale, i.bias)
 }
 
 func init() {

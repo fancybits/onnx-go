@@ -3,11 +3,16 @@ package gorgonnx
 import (
 	"errors"
 	"fmt"
+	"hash"
+	"math"
 
+	"github.com/chewxy/hm"
 	"github.com/owulveryck/onnx-go"
 	"gorgonia.org/gorgonia"
 	"gorgonia.org/tensor"
 )
+
+// https://github.com/onnx/onnx/blob/main/docs/Operators.md#MaxPool
 
 func init() {
 	register("MaxPool", newMaxpool)
@@ -17,222 +22,194 @@ func newMaxpool() operator {
 	return &maxpool{}
 }
 
-// maxpool to be compatible with:
-//    https://github.com/onnx/onnx/blob/master/docs/Operators.md#maxpool
-// and
-//    https://godoc.org/gorgonia.org/gorgonia#MaxPool2D
-// test with go test -run=TestONNX/maxpool
 type maxpool struct {
-	padding     string
-	dilation    []int
-	pad         []int // as gorgonia lays it out: end then begin, for each axis
-	stride      []int
-	kernelShape tensor.Shape
-	ceilMode    bool
-	divInt      func(a, b int) int
+	window
+	ceil bool
 }
 
-func (c *maxpool) computePadding(inputShape []int) {
-	switch c.padding {
-	case "SAME_UPPER":
-		for i, v := range inputShape[2:] {
-			j := 2 * i
-			outputSpatialShape := ceilDivInt(v, c.stride[i])
-			c.pad[j] = (outputSpatialShape-1)*c.stride[i] + ((c.kernelShape[i]-1)*c.dilation[i] + 1) - v
-			if c.pad[j] < 0 {
-				c.pad[j] = 0
-			}
-			if c.pad[j]%2 != 0 {
-				c.pad[j] = c.pad[j]/2 + 1
-				c.pad[j+1] = c.pad[j] - 1
-			} else {
-				c.pad[j] /= 2
-				c.pad[j+1] = c.pad[j]
-			}
-		}
-	case "VALID":
-		for i, v := range inputShape[2:] {
-			j := 2 * i
-			// VALID: output_spatial_shape[i] = ceil((input_spatial_shape[i] - ((kernel_spatial_shape[i] - 1) * dilations[i] + 1) + 1) / strides_spatial_shape[i])
-			//
-			// (input_spatial_shape[i] - ((kernel_spatial_shape[i] - 1) * dilations[i] + 1) + 1)
-			leftOperand := v - ((c.kernelShape[i]-1)*c.dilation[i] + 1) + 1
-			outputSpatialShape := ceilDivInt(leftOperand, c.stride[i])
-			c.pad[j] = (outputSpatialShape-1)*c.stride[i] + ((c.kernelShape[i]-1)*c.dilation[i] + 1) - v
-			if c.pad[j] < 0 {
-				c.pad[j] = 0
-			}
-			if c.pad[j]%2 != 0 {
-				c.pad[j] = c.pad[j]/2 + 1
-				c.pad[j+1] = c.pad[j] - 1
-			} else {
-				c.pad[j] /= 2
-				c.pad[j+1] = c.pad[j]
-			}
-		}
-	default:
+func (c *maxpool) init(o onnx.Operation) error {
+	if err := c.window.init(o); err != nil {
+		return err
 	}
+	if attr, ok := o.Attributes["ceil_mode"]; ok {
+		v, ok := attr.(int64)
+		if !ok {
+			return errors.New("maxpool: ceil_mode is not an integer")
+		}
+		c.ceil = v != 0
+	}
+	return nil
 }
 
 func (c *maxpool) apply(g *Graph, ns ...*Node) error {
 	if len(ns) > 1 {
 		return &onnx.ErrNotImplemented{
-			Operator: "maxpool",
+			Operator: "MaxPool",
 			Message:  "second output not yet supported",
 		}
 	}
 	n := ns[0]
 	children := getOrderedChildren(g.g, n)
-	err := checkCondition(children, 1)
-	if err != nil {
+	if err := checkCondition(children, 1); err != nil {
 		return err
 	}
 	x := children[0].gorgoniaNode
-	c.computePadding(x.Shape())
+	shape := x.Shape()
+	if len(shape) < 3 {
+		return fmt.Errorf("maxpool: input of shape %v has no spatial dimensions", shape)
+	}
+	if dt := x.Dtype(); dt != tensor.Float32 && dt != tensor.Float64 {
+		return &onnx.ErrNotImplemented{
+			Operator: "MaxPool",
+			Message:  fmt.Sprintf("type %v is not supported", dt),
+		}
+	}
+	w := c.window
+	if err := w.resolve(shape[2:]); err != nil {
+		var notImpl *onnx.ErrNotImplemented
+		if errors.As(err, &notImpl) {
+			notImpl.Operator = "MaxPool"
+			return err
+		}
+		return fmt.Errorf("maxpool: %w", err)
+	}
+	if c.ceil {
+		w.extendEnd(shape[2:])
+	}
 
-	n.gorgoniaNode, err = gorgonia.MaxPool2D(
-		children[0].gorgoniaNode,
-		c.kernelShape,
-		c.pad,
-		c.stride)
-	//c.ceilMode)
+	var err error
+	plain := true
+	for _, d := range w.dilation {
+		plain = plain && d == 1
+	}
+	if !plain || len(shape) > 4 {
+		n.gorgoniaNode, err = gorgonia.ApplyOp(&maxPoolOp{window: w, rank: len(shape)}, x)
+		return err
+	}
 
-	return err
-}
-
-func (c *maxpool) init(o onnx.Operation) error {
-	err := c.initAutoPad(o)
-	if err != nil {
+	oneD := len(shape) == 3
+	if oneD {
+		w.as2D()
+		if x, err = gorgonia.Reshape(x, tensor.Shape{shape[0], shape[1], 1, shape[2]}); err != nil {
+			return err
+		}
+	}
+	// Gorgonia takes the padding in pairs, and offsets the window by the second
+	// of each.
+	pads := []int{w.end[0], w.begin[0], w.end[1], w.begin[1]}
+	if x, err = gorgonia.MaxPool2D(x, w.kernel, pads, w.stride); err != nil {
 		return err
 	}
-	err = c.initKernelShape(o)
-	if err != nil {
-		return err
+	if oneD {
+		out := x.Shape()
+		if x, err = gorgonia.Reshape(x, tensor.Shape{out[0], out[1], out[3]}); err != nil {
+			return err
+		}
 	}
-	err = c.initPads(o)
-	if err != nil {
-		return err
-	}
-	c.initStrides(o)
-	err = c.initDivInt(o)
-	if err != nil {
-		return err
-	}
-	err = c.initDilations(o)
-	if err != nil {
-		return err
-	}
+	n.gorgoniaNode = x
 	return nil
 }
 
-func (c *maxpool) initAutoPad(o onnx.Operation) error {
-	var autoPad string
-	if a, ok := o.Attributes["auto_pad"]; ok {
-		if autoPad, ok = a.(string); !ok {
-			return errors.New("autopad is not a string")
+// extendEnd applies ceil_mode by setting the end padding to what the last
+// window needs. A window that would start beyond the input and its begin
+// padding is dropped.
+func (w *window) extendEnd(spatial []int) {
+	for i, in := range spatial {
+		out := ceilDivInt(in+w.begin[i]+w.end[i]-w.extent(i), w.stride[i]) + 1
+		if (out-1)*w.stride[i] >= in+w.begin[i] {
+			out--
 		}
-
+		w.end[i] = (out-1)*w.stride[i] + w.extent(i) - in - w.begin[i]
+		if w.end[i] < 0 {
+			w.end[i] = 0
+		}
 	}
-	switch autoPad {
-	case "NOTSET":
-	case "SAME_UPPER":
-		c.padding = autoPad
-	case "VALID":
-		c.padding = autoPad
-	case "":
+}
+
+// maxPoolOp pools over any number of dimensions and supports dilation, neither
+// of which gorgonia.MaxPool2D does.
+type maxPoolOp struct {
+	pureOp
+	window
+	rank int // of the input
+}
+
+func (p *maxPoolOp) Arity() int { return 1 }
+
+func (p *maxPoolOp) Type() hm.Type {
+	t := gorgonia.TensorType{Dims: p.rank, Of: hm.TypeVariable('a')}
+	return hm.NewFnType(t, t)
+}
+
+func (p *maxPoolOp) InferShape(inputs ...gorgonia.DimSizer) (tensor.Shape, error) {
+	in, ok := inputs[0].(tensor.Shape)
+	if !ok || len(in) != p.rank {
+		return nil, fmt.Errorf("%v: unexpected input shape %v", p, inputs[0])
+	}
+	out := in.Clone()
+	for i := range p.kernel {
+		room := in[i+2] + p.begin[i] + p.end[i] - p.extent(i)
+		if room < 0 {
+			return nil, fmt.Errorf("%v: the kernel does not fit an input of shape %v", p, in)
+		}
+		out[i+2] = room/p.stride[i] + 1
+	}
+	return out, nil
+}
+
+func (p *maxPoolOp) Do(inputs ...gorgonia.Value) (gorgonia.Value, error) {
+	x, err := denseValue(inputs[0])
+	if err != nil {
+		return nil, fmt.Errorf("%v: %w", p, err)
+	}
+	shape, err := p.InferShape(x.Shape())
+	if err != nil {
+		return nil, err
+	}
+	out := tensor.New(tensor.WithShape(shape...), tensor.Of(x.Dtype()))
+	switch x.Dtype() {
+	case tensor.Float32:
+		maxPoolPlanes(&p.window, out.Float32s(), x.Float32s(), shape[2:], x.Shape()[2:], float32(math.Inf(-1)))
+	case tensor.Float64:
+		maxPoolPlanes(&p.window, out.Float64s(), x.Float64s(), shape[2:], x.Shape()[2:], math.Inf(-1))
 	default:
-		return &onnx.ErrNotImplemented{
-			Operator: "maxpool",
-			Message:  "auto_pad " + autoPad + " not implemented",
-		}
+		return nil, fmt.Errorf("%v: unsupported type %v", p, x.Dtype())
 	}
-	return nil
+	return out, nil
 }
 
-func (c *maxpool) initKernelShape(o onnx.Operation) error {
-	kernelShape, ok := o.Attributes["kernel_shape"]
-	if ok {
-		if kernelShape, ok := kernelShape.([]int64); ok {
-			c.kernelShape = make([]int, len(kernelShape))
-			for i := 0; i < len(kernelShape); i++ {
-				c.kernelShape[i] = int(kernelShape[i])
-			}
-		}
-	}
-	if len(c.kernelShape) != 2 {
-		return &onnx.ErrNotImplemented{
-			Operator: "maxpool",
-			Message:  "maxpool for dim >2 not implemented",
-		}
-	}
-	return nil
-}
-
-func (c *maxpool) initPads(o onnx.Operation) error {
-	c.pad = []int{0, 0, 0, 0}
-	pad, ok := o.Attributes["pads"]
-	if ok {
-		if pad, ok := pad.([]int64); ok {
-			// ONNX lists every begin and then every end: [top, left, bottom,
-			// right]. Gorgonia takes pairs per axis and offsets the window by
-			// the second of each, which makes that one the begin.
-			if len(pad) != 4 {
-				return fmt.Errorf("maxpool: expected 4 pads, got %d", len(pad))
-			}
-			for axis := 0; axis < 2; axis++ {
-				c.pad[2*axis] = int(pad[axis+2])
-				c.pad[2*axis+1] = int(pad[axis])
-			}
-		}
-	}
-	return nil
-}
-
-func (c *maxpool) initStrides(o onnx.Operation) {
-	c.stride = []int{1, 1}
-	stride, ok := o.Attributes["strides"]
-	if ok {
-		if stride, ok := stride.([]int64); ok {
-			if len(stride) == 4 {
-				for i := 0; i < 2; i++ {
-					c.stride[i] = int(stride[2*i])
+// maxPoolPlanes pools each channel of each batch item. lowest is returned for a
+// window that covers nothing but padding.
+func maxPoolPlanes[T float32 | float64](w *window, dst, src []T, outShape, inShape tensor.Shape, lowest T) {
+	kernelShape := tensor.Shape(w.kernel)
+	at, offset := make([]int, len(outShape)), make([]int, len(outShape))
+	for len(dst) > 0 {
+		for o := range dst[:outShape.TotalSize()] {
+			flatToCoordsInPlace(o, outShape, at)
+			best := lowest
+		kernel:
+			for k := 0; k < kernelShape.TotalSize(); k++ {
+				flatToCoordsInPlace(k, kernelShape, offset)
+				idx := 0
+				for i, size := range inShape {
+					pos := at[i]*w.stride[i] - w.begin[i] + offset[i]*w.dilation[i]
+					if pos < 0 || pos >= size {
+						continue kernel
+					}
+					idx = idx*size + pos
 				}
-			} else if len(stride) == 2 {
-				for i := 0; i < 2; i++ {
-					c.stride[i] = int(stride[i])
+				if src[idx] > best {
+					best = src[idx]
 				}
 			}
+			dst[o] = best
 		}
+		dst, src = dst[outShape.TotalSize():], src[inShape.TotalSize():]
 	}
 }
 
-func (c *maxpool) initDivInt(o onnx.Operation) error {
-	c.divInt = floorDivInt
-	if ceilMode, ok := o.Attributes["ceil_mode"]; ok {
-		if mode, ok := ceilMode.(int64); ok {
-			if mode == 1 {
-				c.ceilMode = true
-				c.divInt = ceilDivInt
-				return &onnx.ErrNotImplemented{
-					Operator:       "maxpool",
-					AttributeName:  "ceil_mode",
-					AttributeValue: ceilMode,
-					Message:        "ceil mode not implemented in Gorgonia (https://github.com/gorgonia/gorgonia/pull/294)",
-				}
-			}
-		}
-	}
-	return nil
+func (p *maxPoolOp) String() string {
+	return fmt.Sprintf("MaxPool(kernel: %v, strides: %v, dilations: %v, pads: %v %v)", p.kernel, p.stride, p.dilation, p.begin, p.end)
 }
-
-func (c *maxpool) initDilations(o onnx.Operation) error {
-	c.dilation = []int{1, 1}
-	_, ok := o.Attributes["dilations"]
-	if ok {
-		return &onnx.ErrNotImplemented{
-			Operator: "maxpool",
-			Message:  "dilation not implemented",
-		}
-	}
-	return nil
-}
+func (p *maxPoolOp) WriteHash(h hash.Hash) { writeString(h, p) }
+func (p *maxPoolOp) Hashcode() uint32      { return hashString(p) }
