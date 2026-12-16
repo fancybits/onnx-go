@@ -173,6 +173,9 @@ func (m *Model) applyModelProtoGraph(model *ir.ModelProto) error {
 		if err != nil {
 			return err
 		}
+		if om, ok := n.(OutputMarker); ok {
+			om.MarkOutput()
+		}
 		m.Output[i] = n.ID()
 		m.OutputNames[i] = io.Name
 	}

@@ -1,11 +1,19 @@
 package gorgonnx
 
 import (
+	"errors"
+	"fmt"
+
 	"github.com/owulveryck/onnx-go"
 	"gorgonia.org/gorgonia"
+	"gorgonia.org/tensor"
 )
 
-type matMul struct{}
+// https://github.com/onnx/onnx/blob/main/docs/Operators.md#MatMul
+//
+// It follows numpy.matmul: the last two dimensions are matrices and the ones
+// before them broadcast. A vector on the left is a row and one on the right is
+// a column, and the dimension that adds is not part of the result.
 
 func init() {
 	register("MatMul", newMatMul)
@@ -15,6 +23,12 @@ func newMatMul() operator {
 	return &matMul{}
 }
 
+type matMul struct{}
+
+func (a *matMul) init(o onnx.Operation) error {
+	return nil
+}
+
 func (a *matMul) apply(g *Graph, ns ...*Node) error {
 	n := ns[0]
 	children := getOrderedChildren(g.g, n)
@@ -22,85 +36,117 @@ func (a *matMul) apply(g *Graph, ns ...*Node) error {
 	if err != nil {
 		return err
 	}
-
-	aNode := children[0].gorgoniaNode
-	bNode := children[1].gorgoniaNode
-	aDims := len(aNode.Shape())
-	bDims := len(bNode.Shape())
-
-	// Handle different dimension cases
-	switch {
-	case aDims <= 2 && bDims <= 2:
-		// Standard 2D matrix multiplication
-		n.gorgoniaNode, err = gorgonia.Mul(aNode, bNode)
-	case aDims == 3 && bDims == 3:
-		// Batched matrix multiplication with broadcasting support
-		aShape := aNode.Shape()
-		bShape := bNode.Shape()
-		aBatch := aShape[0]
-		bBatch := bShape[0]
-
-		if aBatch != bBatch && (aBatch == 1 || bBatch == 1) {
-			// Need to broadcast - ONNX allows batch dim of 1 to be broadcast
-			var leftAxes, rightAxes []byte
-			if aBatch == 1 && bBatch > 1 {
-				leftAxes = []byte{0} // broadcast A's batch dimension
-			} else if bBatch == 1 && aBatch > 1 {
-				rightAxes = []byte{0} // broadcast B's batch dimension
-			}
-			pattern := gorgonia.NewBroadcastPattern(leftAxes, rightAxes)
-			aNode, bNode, err = gorgonia.Broadcast(aNode, bNode, pattern)
-			if err != nil {
-				return err
-			}
-		}
-		n.gorgoniaNode, err = gorgonia.BatchedMatMul(aNode, bNode)
-	case aDims == 3 && bDims == 2:
-		// Broadcast b to match batch dimension of a
-		// Reshape b from (K, N) to (1, K, N) then broadcast to (batch, K, N)
-		bShape := bNode.Shape()
-		bNode, err = gorgonia.Reshape(bNode, []int{1, bShape[0], bShape[1]})
-		if err != nil {
-			return err
-		}
-		// Now broadcast B's batch dimension to match A's batch dimension
-		aShape := aNode.Shape()
-		if aShape[0] > 1 {
-			pattern := gorgonia.NewBroadcastPattern(nil, []byte{0}) // broadcast B's axis 0
-			aNode, bNode, err = gorgonia.Broadcast(aNode, bNode, pattern)
-			if err != nil {
-				return err
-			}
-		}
-		n.gorgoniaNode, err = gorgonia.BatchedMatMul(aNode, bNode)
-	case aDims == 2 && bDims == 3:
-		// Broadcast a to match batch dimension of b
-		// Reshape a from (M, K) to (1, M, K) then broadcast to (batch, M, K)
-		aShape := aNode.Shape()
-		aNode, err = gorgonia.Reshape(aNode, []int{1, aShape[0], aShape[1]})
-		if err != nil {
-			return err
-		}
-		// Now broadcast A's batch dimension to match B's batch dimension
-		bShape := bNode.Shape()
-		if bShape[0] > 1 {
-			pattern := gorgonia.NewBroadcastPattern([]byte{0}, nil) // broadcast A's axis 0
-			aNode, bNode, err = gorgonia.Broadcast(aNode, bNode, pattern)
-			if err != nil {
-				return err
-			}
-		}
-		n.gorgoniaNode, err = gorgonia.BatchedMatMul(aNode, bNode)
-	default:
-		return &onnx.ErrNotImplemented{
-			Operator: "Matmul",
-			Message:  "dimension too high",
-		}
+	x, y := children[0].gorgoniaNode, children[1].gorgoniaNode
+	xShape, yShape := x.Shape(), y.Shape()
+	if len(xShape) == 0 || len(yShape) == 0 {
+		return errors.New("matmul: a scalar is not allowed")
+	}
+	if len(xShape) <= 2 && len(yShape) <= 2 {
+		n.gorgoniaNode, err = gorgonia.Mul(x, y)
+		return err
 	}
 
+	// What a vector lacks is left out of the result.
+	var rows, cols tensor.Shape
+	if len(xShape) == 1 {
+		xShape = tensor.Shape{1, xShape[0]}
+	} else {
+		rows = tensor.Shape{xShape[len(xShape)-2]}
+	}
+	if len(yShape) == 1 {
+		yShape = tensor.Shape{yShape[0], 1}
+	} else {
+		cols = tensor.Shape{yShape[len(yShape)-1]}
+	}
+	xBatch, xMatrix := xShape[:len(xShape)-2], xShape[len(xShape)-2:]
+	yBatch, yMatrix := yShape[:len(yShape)-2], yShape[len(yShape)-2:]
+	if xMatrix[1] != yMatrix[0] {
+		return fmt.Errorf("matmul: shapes %v and %v do not fit", children[0].gorgoniaNode.Shape(), children[1].gorgoniaNode.Shape())
+	}
+
+	batch, err := broadcastBatch(xBatch, yBatch)
+	if err != nil {
+		return err
+	}
+	if x, err = flattenBatch(x, xBatch, batch, xMatrix); err != nil {
+		return err
+	}
+	if y, err = flattenBatch(y, yBatch, batch, yMatrix); err != nil {
+		return err
+	}
+	if xn, yn := x.Shape()[0], y.Shape()[0]; xn != yn {
+		// One of them is 1.
+		pattern := gorgonia.NewBroadcastPattern([]byte{0}, nil)
+		if yn == 1 {
+			pattern = gorgonia.NewBroadcastPattern(nil, []byte{0})
+		}
+		if x, y, err = gorgonia.Broadcast(x, y, pattern); err != nil {
+			return err
+		}
+	}
+	product, err := gorgonia.BatchedMatMul(x, y)
+	if err != nil {
+		return err
+	}
+	shape := append(append(batch.Clone(), rows...), cols...)
+	if sameDims(shape, product.Shape()) {
+		n.gorgoniaNode = product
+		return nil
+	}
+	n.gorgoniaNode, err = gorgonia.Reshape(product, shape)
 	return err
 }
 
-func (a *matMul) init(o onnx.Operation) error {
-	return nil
+// broadcastBatch returns the batch dimensions of the result.
+func broadcastBatch(a, b tensor.Shape) (tensor.Shape, error) {
+	rank := len(a)
+	if len(b) > rank {
+		rank = len(b)
+	}
+	a, b = padShapeFront(a, rank), padShapeFront(b, rank)
+	out := make(tensor.Shape, rank)
+	for i := range out {
+		switch {
+		case a[i] == b[i] || b[i] == 1:
+			out[i] = a[i]
+		case a[i] == 1:
+			out[i] = b[i]
+		default:
+			return nil, fmt.Errorf("matmul: batch dimensions %v and %v do not broadcast", a, b)
+		}
+	}
+	return out, nil
+}
+
+// flattenBatch broadcasts the batch dimensions of x from own to batch and folds
+// them into one, giving (B, M, N), or (1, M, N) if all of x is to be repeated.
+func flattenBatch(x *gorgonia.Node, own, batch, matrix tensor.Shape) (*gorgonia.Node, error) {
+	own = padShapeFront(own, len(batch))
+	total, ownTotal := 1, 1
+	for i := range batch {
+		total *= batch[i]
+		ownTotal *= own[i]
+	}
+
+	var err error
+	if ownTotal != total && ownTotal != 1 {
+		// Only some of the dimensions broadcast, so it takes a tile of them.
+		if x, err = gorgonia.Reshape(x, append(own.Clone(), matrix...)); err != nil {
+			return nil, err
+		}
+		repeats := make([]int64, len(batch))
+		for i := range repeats {
+			repeats[i] = int64(batch[i] / own[i])
+		}
+		if x, err = gorgonia.ApplyOp(&tileOp{repeats: repeats}, x); err != nil {
+			return nil, err
+		}
+		ownTotal = total
+	}
+	if flat := append(tensor.Shape{ownTotal}, matrix...); !sameDims(flat, x.Shape()) {
+		if x, err = gorgonia.Reshape(x, flat); err != nil {
+			return nil, err
+		}
+	}
+	return x, nil
 }

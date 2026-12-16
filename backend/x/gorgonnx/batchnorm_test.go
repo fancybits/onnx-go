@@ -8,65 +8,20 @@ import (
 	"gorgonia.org/tensor"
 )
 
-func TestBatchnorm_check(t *testing.T) {
-	xT := tensor.New(
-		tensor.WithShape(2, 1, 3),
-		tensor.WithBacking([]float32{-1, 0, 1, 2, 3, 4}),
-	)
-	batchNormOp := &fastBatchnorm{
-		epsilon: 1e-5,
+func TestBatchnorm_channels(t *testing.T) {
+	vector := func(n int) tensor.Tensor {
+		return tensor.New(tensor.WithShape(n), tensor.Of(tensor.Float32))
 	}
-	_, err := batchNormOp.check(xT)
-	if err == nil {
+	op := &batchnormOp{epsilon: 1e-5, rank: 4}
+	x := tensor.New(tensor.WithShape(1, 3, 1, 2), tensor.Of(tensor.Float32))
+	if _, err := op.Do(x, vector(3), vector(3), vector(3), vector(3)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := op.Do(x, vector(2), vector(2), vector(2), vector(2)); err == nil {
 		t.Fatal("should have triggered an error")
 	}
-
-	scaleT := tensor.New(
-		tensor.WithShape(2),
-		tensor.WithBacking([]float32{1, 1.5}),
-	)
-
-	biasT := tensor.New(
-		tensor.WithShape(2),
-		tensor.WithBacking([]float32{0, 1}),
-	)
-
-	meanT := tensor.New(
-		tensor.WithShape(2),
-		tensor.WithBacking([]float32{0, 3}),
-	)
-
-	varT := tensor.New(
-		tensor.WithShape(2),
-		tensor.WithBacking([]float32{1, 1.5}),
-	)
-	batchNormOp = &fastBatchnorm{
-		scale:   scaleT,
-		bias:    biasT,
-		mean:    meanT,
-		varN:    varT,
-		epsilon: 1e-5,
-	}
-	xT = tensor.New(
-		tensor.WithShape(2, 1, 3),
-		tensor.WithBacking([]float32{-1, 0, 1, 2, 3, 4}),
-	)
-
-	_, err = batchNormOp.check(xT)
-	if err == nil {
-		t.Fatal("should have triggered an error")
-	}
-	xT = tensor.New(
-		tensor.WithShape(1, 3, 1, 2),
-		tensor.WithBacking([]float32{-1, 0, 1, 2, 3, 4}),
-	)
-
-	_, err = batchNormOp.check(xT)
-	if err == nil {
-		t.Fatal("should have triggered an error")
-	}
-
 }
+
 func TestBatchnorm_float32(t *testing.T) {
 	xT := tensor.New(
 		tensor.WithShape(1, 2, 1, 3),
@@ -103,15 +58,9 @@ func TestBatchnorm_float32(t *testing.T) {
 	biasN := gorgonia.NodeFromAny(g, biasT, gorgonia.WithName("bias"))
 	meanN := gorgonia.NodeFromAny(g, meanT, gorgonia.WithName("mean"))
 	varN := gorgonia.NodeFromAny(g, varT, gorgonia.WithName("var"))
-	batchNormOp := &fastBatchnorm{
-		scale:   scaleN.Value(),
-		bias:    biasN.Value(),
-		mean:    meanN.Value(),
-		varN:    varN.Value(),
-		epsilon: 1e-5,
-	}
+	batchNormOp := &batchnormOp{epsilon: 1e-5, rank: 4}
 
-	output, err := gorgonia.ApplyOp(batchNormOp, xN)
+	output, err := gorgonia.ApplyOp(batchNormOp, xN, scaleN, biasN, meanN, varN)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,15 +117,9 @@ func TestBatchnorm_float64(t *testing.T) {
 	biasN := gorgonia.NodeFromAny(g, biasT, gorgonia.WithName("bias"))
 	meanN := gorgonia.NodeFromAny(g, meanT, gorgonia.WithName("mean"))
 	varN := gorgonia.NodeFromAny(g, varT, gorgonia.WithName("var"))
-	batchNormOp := &fastBatchnorm{
-		scale:   scaleN.Value(),
-		bias:    biasN.Value(),
-		mean:    meanN.Value(),
-		varN:    varN.Value(),
-		epsilon: 1e-5,
-	}
+	batchNormOp := &batchnormOp{epsilon: 1e-5, rank: 4}
 
-	output, err := gorgonia.ApplyOp(batchNormOp, xN)
+	output, err := gorgonia.ApplyOp(batchNormOp, xN, scaleN, biasN, meanN, varN)
 	if err != nil {
 		t.Fatal(err)
 	}

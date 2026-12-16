@@ -74,11 +74,6 @@ var allOps = []operation{
 		Arity:      1,
 	},
 	{
-		ONNXOpType: "Relu",
-		GorgoniaOp: "Rectify",
-		Arity:      1,
-	},
-	{
 		ONNXOpType: "Neg",
 		Arity:      1,
 	},

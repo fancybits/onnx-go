@@ -1,6 +1,10 @@
 package gorgonnx
 
-import "gorgonia.org/tensor"
+import (
+	"reflect"
+
+	"gorgonia.org/tensor"
+)
 
 // isIntegerTensor returns true if the tensor has an integer dtype
 func isIntegerTensor(t tensor.Tensor) bool {
@@ -109,6 +113,47 @@ func allConstInputs(ns []*Node) bool {
 		}
 	}
 	return true
+}
+
+// foldIntegers computes an element-wise operation on two integer constants at
+// build time, which is how shape arithmetic reaches operators that need the
+// value there. It reports whether it did; if not, the symbolic path computes
+// the same result at run time.
+//
+// Both operands must be compile-time constants: an integer graph input has a
+// tensor bound to it as well, and folding that would freeze one run's data into
+// the graph.
+func foldIntegers(g *Graph, n *Node, children []*Node, op func(a, b interface{}, opts ...tensor.FuncOpt) (tensor.Tensor, error)) bool {
+	x, y := constTensorFromNode(children[0]), constTensorFromNode(children[1])
+	if x == nil || y == nil || !isIntegerTensor(x) || !isIntegerTensor(y) || x.Dtype() != y.Dtype() {
+		return false
+	}
+	var result tensor.Tensor
+	var err error
+	switch {
+	case sameDims(x.Shape(), y.Shape()):
+		result, err = op(x, y)
+	case y.Shape().TotalSize() == 1 && y.Dims() <= x.Dims():
+		result, err = op(x, singleElement(y))
+	case x.Shape().TotalSize() == 1 && x.Dims() <= y.Dims():
+		result, err = op(singleElement(x), y)
+	default:
+		return false
+	}
+	if err != nil {
+		return false
+	}
+	n.setConstant(g, result, "fold")
+	return true
+}
+
+// singleElement returns the value of a tensor that holds just one.
+func singleElement(t tensor.Tensor) interface{} {
+	v := reflect.ValueOf(t.Data())
+	if v.Kind() == reflect.Slice {
+		v = v.Index(0)
+	}
+	return v.Interface()
 }
 
 // tensorToInt64Slice extracts int64 values from a tensor in flat order.

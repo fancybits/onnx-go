@@ -45,10 +45,6 @@ func TestSqueeze_Scalar(t *testing.T) {
 		tensor.WithShape(1, 1, 1),
 		tensor.WithBacking([]float32{3.14}),
 	)
-	expectedOutput := tensor.New(
-		tensor.WithShape(1),
-		tensor.WithBacking([]float32{3.14}),
-	)
 	g := NewGraph()
 	input := g.NewNode()
 	g.AddNode(input)
@@ -69,7 +65,8 @@ func TestSqueeze_Scalar(t *testing.T) {
 	}
 
 	outputT := output.(*Node).GetTensor()
-	assert.InDeltaSlice(t, expectedOutput.Data(), outputT.Data(), 1e-6, "the two tensors should be equal.")
+	assert.Equal(t, tensor.ScalarShape(), outputT.Shape())
+	assert.Equal(t, float32(3.14), outputT.Data())
 }
 
 func TestSqueeze_Axis(t *testing.T) {

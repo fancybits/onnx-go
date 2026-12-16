@@ -45,7 +45,7 @@ func NewTestSize() *testbackend.TestCase {
 		ExpectedOutput: []tensor.Tensor{
 
 			tensor.New(
-				tensor.WithShape(1),
+				tensor.WithShape(),
 				tensor.WithBacking([]int64{60}),
 			),
 		},

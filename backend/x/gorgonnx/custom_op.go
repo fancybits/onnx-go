@@ -1,0 +1,109 @@
+package gorgonnx
+
+import (
+	"fmt"
+	"hash"
+	"hash/fnv"
+
+	"github.com/owulveryck/onnx-go"
+	"gorgonia.org/gorgonia"
+	"gorgonia.org/tensor"
+)
+
+// pureOp provides the parts of gorgonia.Op that are the same for every op that
+// allocates its result and leaves its inputs alone.
+//
+// Writing to an input instead is not safe here, whatever OverwritesInput says:
+// the input can be an initializer or the caller's own tensor, and the change
+// then carries over into the next run.
+type pureOp struct{}
+
+func (pureOp) ReturnsPtr() bool     { return false }
+func (pureOp) CallsExtern() bool    { return false }
+func (pureOp) OverwritesInput() int { return -1 }
+
+// hashString hashes an op's String. Gorgonia merges nodes whose ops hash the
+// same and whose inputs are the same, so the string has to contain every
+// parameter the result depends on.
+func hashString(op fmt.Stringer) uint32 {
+	h := fnv.New32a()
+	writeString(h, op)
+	return h.Sum32()
+}
+
+func writeString(h hash.Hash, op fmt.Stringer) {
+	fmt.Fprint(h, op.String())
+}
+
+// denseValue returns v as a dense tensor whose data is laid out contiguously
+// in row-major order.
+func denseValue(v gorgonia.Value) (*tensor.Dense, error) {
+	switch v := v.(type) {
+	case *tensor.Dense:
+		if v.RequiresIterator() {
+			if m, ok := v.Materialize().(*tensor.Dense); ok {
+				return m, nil
+			}
+			return nil, fmt.Errorf("cannot materialize a tensor of shape %v", v.Shape())
+		}
+		return v, nil
+	case gorgonia.Scalar:
+		return tensor.New(tensor.FromScalar(v.Data())), nil
+	}
+	return nil, fmt.Errorf("expected a dense tensor, got %T", v)
+}
+
+// setConstant makes n a compile-time constant holding t.
+func (n *Node) setConstant(g *Graph, t tensor.Tensor, name string) {
+	n.t = t
+	n.constant = true
+	n.gorgoniaNode = gorgonia.NodeFromAny(g.exprgraph, t, gorgonia.WithName(getUniqNodeName(name)))
+}
+
+// reshapeNodeTo sets n to child with another shape. Shape computations pass
+// through here, so a constant stays one: a Reshape further down needs its value
+// while the graph is being built.
+func reshapeNodeTo(g *Graph, n, child *Node, shape tensor.Shape) error {
+	if t, ok := constTensorFromNode(child).(*tensor.Dense); ok {
+		reshaped := t.Clone().(*tensor.Dense)
+		if err := reshaped.Reshape(shape...); err != nil {
+			return err
+		}
+		n.setConstant(g, reshaped, "reshape_const")
+		return nil
+	}
+	var err error
+	n.gorgoniaNode, err = gorgonia.Reshape(child.gorgoniaNode, shape)
+	return err
+}
+
+// sameDims compares shapes dimension by dimension. tensor.Shape.Eq takes a
+// vector and a one-column matrix for the same shape.
+func sameDims(a, b tensor.Shape) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// intsAttribute returns a list attribute, or nil if the model does not set it.
+func intsAttribute(o onnx.Operation, name string) ([]int, error) {
+	attr, ok := o.Attributes[name]
+	if !ok {
+		return nil, nil
+	}
+	values, ok := attr.([]int64)
+	if !ok {
+		return nil, fmt.Errorf("%s: attribute %s is not a list of integers", o.Name, name)
+	}
+	ints := make([]int, len(values))
+	for i, v := range values {
+		ints[i] = int(v)
+	}
+	return ints, nil
+}

@@ -19,7 +19,7 @@ type Graph struct {
 	exprgraph *gorgonia.ExprGraph
 	m         gorgonia.VM
 	vmType    string // the VM kind g.m was compiled as, so a kind change recompiles
-	roots     []int64
+	results   []result
 	groups    [][]*Node // a reference of all the nodes that belongs to a group
 	opset     int64     // default-domain operator set version, 0 if the model did not say
 }
@@ -171,12 +171,9 @@ func (g *Graph) RunWithVM(vmType string) error {
 	}
 
 	// Now sets the output tensor
-	for i := 0; i < len(g.roots); i++ {
-		root := g.Node(g.roots[i]).(*Node)
-		if root.gorgoniaNode == nil {
-			return errors.New("root node is nil")
-		}
-		v := root.gorgoniaNode.Value()
+	for _, r := range g.results {
+		root := r.node
+		v := r.from.Value()
 		if t, ok := v.(tensor.Tensor); ok {
 			root.t = t
 			continue
@@ -257,15 +254,23 @@ func (g *Graph) Reset() {
 // PopulateExprgraph creates the underlynig graph by walking the current graph
 func (g *Graph) PopulateExprgraph() error {
 	g.exprgraph = gorgonia.NewGraph()
-	// Find the root nodes
-	// TODO make it more efficient
-	g.roots = make([]int64, 0)
+	// Anything nothing else consumes counts as a result, for graphs that were
+	// not decoded from a model and so have no marked outputs.
+	var results []*Node
 	it := g.g.Nodes()
 	for it.Next() {
-		n := it.Node()
-		if g.g.To(n.ID()).Len() == 0 {
-			g.roots = append(g.roots, n.ID())
+		n := it.Node().(*Node)
+		if g.g.To(n.ID()).Len() == 0 || n.output && n.operation != nil {
+			results = append(results, n)
 		}
 	}
-	return g.populateExprgraph()
+	err := g.populateExprgraph()
+	if err == nil {
+		err = g.collectResults(results)
+	}
+	if err != nil {
+		// The next run has to fail too, not execute what there is so far.
+		g.Reset()
+	}
+	return err
 }

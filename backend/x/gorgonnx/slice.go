@@ -38,12 +38,16 @@ func normalizeSliceParam(start, end, step, dimSize int64) sliceParam {
 		end = dimSize + end
 	}
 
+	if dimSize == 0 {
+		return sliceParam{0, 0, step}
+	}
+
 	// Clamp indices based on step direction
 	if step > 0 {
 		start = clamp(start, 0, dimSize)
 		end = clamp(end, 0, dimSize)
 	} else {
-		start = clamp(start, -1, dimSize-1)
+		start = clamp(start, 0, dimSize-1)
 		end = clamp(end, -1, dimSize-1)
 	}
 
@@ -293,7 +297,8 @@ func (s *slice) apply(g *Graph, ns ...*Node) error {
 		}
 	}
 
-	// Check if we can use Gorgonia's built-in Slice (step=1, no size-1 results)
+	// Check if we can use Gorgonia's built-in Slice (step=1, no size-1 or
+	// empty results)
 	canUseBuiltin := true
 	for i, axis := range axes {
 		if steps[i] != 1 {
@@ -304,7 +309,7 @@ func (s *slice) apply(g *Graph, ns ...*Node) error {
 			axis = int64(numDims) + axis
 		}
 		p := normalizeSliceParam(starts[i], ends[i], steps[i], int64(dataShape[axis]))
-		if p.size() == 1 {
+		if p.size() <= 1 {
 			canUseBuiltin = false
 			break
 		}
@@ -331,7 +336,7 @@ func (s *slice) apply(g *Graph, ns ...*Node) error {
 		return nil
 	}
 
-	// Use custom Op for complex cases (non-1 steps or size-1 results)
+	// Use custom Op for complex cases (non-1 steps, size-1 or empty results)
 	if !canUseBuiltin {
 		op := &sliceOp{starts: starts, ends: ends, axes: axes, steps: steps}
 		var err error

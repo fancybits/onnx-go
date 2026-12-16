@@ -130,6 +130,7 @@ func (r *reverseSequenceOp) WriteHash(h hash.Hash) {
 	binary.Write(h, binary.LittleEndian, []byte("reverseSequence"))
 	binary.Write(h, binary.LittleEndian, int64(r.batchAxis))
 	binary.Write(h, binary.LittleEndian, int64(r.timeAxis))
+	binary.Write(h, binary.LittleEndian, r.seqLens)
 }
 
 func (r *reverseSequenceOp) Hashcode() uint32 {

@@ -2,139 +2,121 @@ package gorgonnx
 
 import (
 	"errors"
+	"fmt"
+	"hash"
 
+	"github.com/chewxy/hm"
 	"github.com/owulveryck/onnx-go"
 	"gorgonia.org/gorgonia"
+	"gorgonia.org/tensor"
 )
 
-// Element-wise min of each of the input tensors (with Numpy-style broadcasting support)
-// Specifications: https://github.com/onnx/onnx/blob/master/docs/Operators.md#Min
-type min struct{}
+// Element-wise min and max of the input tensors, with Numpy-style broadcasting.
+// https://github.com/onnx/onnx/blob/main/docs/Operators.md#Min
+// https://github.com/onnx/onnx/blob/main/docs/Operators.md#Max
 
 func init() {
-	register("Min", newmin)
+	register("Min", func() operator { return &minMax{name: "Min"} })
+	register("Max", func() operator { return &minMax{name: "Max", max: true} })
 }
 
-func newmin() operator {
-	return &min{}
+type minMax struct {
+	name string
+	max  bool
 }
 
-func (a *min) apply(g *Graph, n ...*Node) error {
-	if len(n) != 1 {
-		return errors.New("wrong number of input nodes")
-	}
-	children := getOrderedChildren(g.g, n[0])
-	err := checkMinimumCondition(children, 1)
-	if err != nil {
+func (m *minMax) init(onnx.Operation) error { return nil }
+
+func (m *minMax) apply(g *Graph, ns ...*Node) error {
+	children := getOrderedChildren(g.g, ns[0])
+	if err := checkMinimumCondition(children, 1); err != nil {
 		return err
 	}
 
 	output := children[0].gorgoniaNode
-	others := children[1:]
-
-	for _, child := range others {
+	for _, child := range children[1:] {
 		x, y, err := ggnBroadcast(output, child.gorgoniaNode)
 		if err != nil {
 			var notImpl *onnx.ErrNotImplemented
 			if errors.As(err, &notImpl) {
-				notImpl.Operator = "Min"
+				notImpl.Operator = m.name
 			}
 			return err
 		}
-
-		comp, err := gorgonia.Lt(x, y, true)
-		if err != nil {
-			return err
-		}
-		leftTerm, err := gorgonia.HadamardProd(x, comp)
-		if err != nil {
-			return err
-		}
-		c := gorgonia.NewConstant(float32(1.0))
-		complementComp, err := gorgonia.Sub(c, comp)
-		if err != nil {
-			return err
-		}
-		rightTerm, err := gorgonia.HadamardProd(y, complementComp)
-		if err != nil {
-			return err
-		}
-		output, err = gorgonia.Add(leftTerm, rightTerm)
-		if err != nil {
+		if output, err = gorgonia.ApplyOp(&minMaxOp{max: m.max}, x, y); err != nil {
 			return err
 		}
 	}
-
-	n[0].gorgoniaNode = output
-	return err
-}
-
-func (a *min) init(o onnx.Operation) error {
+	ns[0].gorgoniaNode = output
 	return nil
 }
 
-// Element-wise max of each of the input tensors (with Numpy-style broadcasting support)
-// Specifications: https://github.com/onnx/onnx/blob/master/docs/Operators.md#Max
-type max struct{}
-
-func init() {
-	register("Max", newmax)
+// minMaxOp picks the smaller or the larger of two elements, and NaN if either
+// of them is.
+type minMaxOp struct {
+	pureOp
+	max bool
 }
 
-func newmax() operator {
-	return &max{}
+func (m *minMaxOp) Arity() int { return 2 }
+
+func (m *minMaxOp) Type() hm.Type {
+	a := hm.TypeVariable('a')
+	return hm.NewFnType(a, a, a)
 }
 
-func (a *max) apply(g *Graph, n ...*Node) error {
-	if len(n) != 1 {
-		return errors.New("wrong number of input nodes")
+func (m *minMaxOp) InferShape(inputs ...gorgonia.DimSizer) (tensor.Shape, error) {
+	if inputs[0] == nil {
+		return nil, fmt.Errorf("%v: infershape failed, nil shape", m)
 	}
-	children := getOrderedChildren(g.g, n[0])
-	err := checkMinimumCondition(children, 1)
+	return inputs[0].(tensor.Shape).Clone(), nil
+}
+
+func (m *minMaxOp) Do(inputs ...gorgonia.Value) (gorgonia.Value, error) {
+	x, err := denseValue(inputs[0])
 	if err != nil {
-		return err
+		return nil, fmt.Errorf("%v: %w", m, err)
 	}
-
-	output := children[0].gorgoniaNode
-	others := children[1:]
-
-	for _, child := range others {
-		x, y, err := ggnBroadcast(output, child.gorgoniaNode)
-		if err != nil {
-			var notImpl *onnx.ErrNotImplemented
-			if errors.As(err, &notImpl) {
-				notImpl.Operator = "Max"
-			}
-			return err
-		}
-
-		comp, err := gorgonia.Gt(x, y, true)
-		if err != nil {
-			return err
-		}
-		leftTerm, err := gorgonia.HadamardProd(x, comp)
-		if err != nil {
-			return err
-		}
-		c := gorgonia.NewConstant(float32(1.0))
-		complementComp, err := gorgonia.Sub(c, comp)
-		if err != nil {
-			return err
-		}
-		rightTerm, err := gorgonia.HadamardProd(y, complementComp)
-		if err != nil {
-			return err
-		}
-		output, err = gorgonia.Add(leftTerm, rightTerm)
-		if err != nil {
-			return err
-		}
+	y, err := denseValue(inputs[1])
+	if err != nil {
+		return nil, fmt.Errorf("%v: %w", m, err)
 	}
-
-	n[0].gorgoniaNode = output
-	return err
+	if x.Dtype() != y.Dtype() || x.Shape().TotalSize() != y.Shape().TotalSize() {
+		return nil, fmt.Errorf("%v: cannot compare %v%v with %v%v", m, x.Dtype(), x.Shape(), y.Dtype(), y.Shape())
+	}
+	out := tensor.New(tensor.WithShape(x.Shape().Clone()...), tensor.Of(x.Dtype()))
+	switch x.Dtype() {
+	case tensor.Float32:
+		pick(out.Float32s(), x.Float32s(), y.Float32s(), m.max)
+	case tensor.Float64:
+		pick(out.Float64s(), x.Float64s(), y.Float64s(), m.max)
+	case tensor.Int32:
+		pick(out.Int32s(), x.Int32s(), y.Int32s(), m.max)
+	case tensor.Int64:
+		pick(out.Int64s(), x.Int64s(), y.Int64s(), m.max)
+	default:
+		return nil, fmt.Errorf("%v: unsupported type %v", m, x.Dtype())
+	}
+	return out, nil
 }
 
-func (a *max) init(o onnx.Operation) error {
-	return nil
+func pick[T float32 | float64 | int32 | int64](dst, x, y []T, max bool) {
+	for i, a := range x {
+		b := y[i]
+		// a != a holds only for NaN.
+		if a != a || (a < b) != max && a != b && b == b {
+			dst[i] = a
+		} else {
+			dst[i] = b
+		}
+	}
 }
+
+func (m *minMaxOp) String() string {
+	if m.max {
+		return "Max"
+	}
+	return "Min"
+}
+func (m *minMaxOp) WriteHash(h hash.Hash) { writeString(h, m) }
+func (m *minMaxOp) Hashcode() uint32      { return hashString(m) }

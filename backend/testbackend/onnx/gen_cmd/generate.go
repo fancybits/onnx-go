@@ -276,7 +276,7 @@ func processModelGraphNodeOutput(filename string, node *ir.NodeProto, tv *testVa
 		shape := fmt.Sprintf("%#v", t.Shape())
 		data := formatTensorData(t)
 		if len(t.Shape()) == 0 {
-			shape = "(1)"
+			shape = "()"
 		}
 		tv.ExpectedOutput[i] = iO{
 			Shape: shape,
@@ -352,7 +352,7 @@ func processGraphOutputs(filename string, model *ir.ModelProto, tv *testValue) e
 		data := formatTensorData(t)
 		shape := fmt.Sprintf("%#v", t.Shape())
 		if len(t.Shape()) == 0 {
-			shape = "(1)"
+			shape = "()"
 		}
 		tv.ExpectedOutput[i] = iO{
 			Shape: shape,
