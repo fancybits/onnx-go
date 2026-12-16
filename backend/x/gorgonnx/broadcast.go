@@ -19,20 +19,20 @@ func ggnBroadcast(a, b *gorgonia.Node) (*gorgonia.Node, *gorgonia.Node, error) {
 }
 
 func ggnReshapedBroadcast(a, b *gorgonia.Node) (*gorgonia.Node, *gorgonia.Node, error) {
-	// for NCHW tensors, the first dimension may be omitted and must be broadcasted
-	// TODO find a smarter way to achieve this
+	// The operand of lower rank is padded with leading dimensions of 1, so that
+	// both have the same rank before the dimension-wise broadcast.
 	reshapedA := a
 	reshapedB := b
 	var err error
 	switch {
 	case len(a.Shape()) == 0:
-		reshapedA, err = reshapeNode(a, b, false)
+		reshapedA, err = padShape(a, len(b.Shape()))
 	case len(b.Shape()) == 0:
-		reshapedB, err = reshapeNode(b, a, false)
+		reshapedB, err = padShape(b, len(a.Shape()))
 	case len(a.Shape()) == 1 && len(b.Shape()) != 1:
-		reshapedA, err = reshapeNode(a, b, true)
+		reshapedA, err = padShape(a, len(b.Shape()))
 	case len(a.Shape()) != 1 && len(b.Shape()) == 1:
-		reshapedB, err = reshapeNode(b, a, true)
+		reshapedB, err = padShape(b, len(a.Shape()))
 	case len(a.Shape()) == 2 && len(b.Shape()) == 2:
 		// No reshaping needed, let Broadcast handle it
 	case len(a.Shape()) == 3 && len(b.Shape()) == 3:
@@ -61,21 +61,22 @@ func ggnReshapedBroadcast(a, b *gorgonia.Node) (*gorgonia.Node, *gorgonia.Node, 
 	return gorgonia.Broadcast(reshapedA, reshapedB, getBroadcastPattern(reshapedA, reshapedB))
 }
 
-func reshapeNode(n1, n2 *gorgonia.Node, findAxis bool) (*gorgonia.Node, error) {
-	dimN2 := n2.Shape()
-	dimReshapeN1 := make([]int, len(dimN2))
-	for i := 0; i < len(dimN2); i++ {
-		dimReshapeN1[i] = 1
-		if findAxis && dimN2[i] == n1.Shape()[0] {
-			// Make an educated guess: find the axis that has the same dimension
-			dimReshapeN1[i] = dimN2[i]
+// padShape reshapes n to the given rank by prepending dimensions of 1. ONNX
+// broadcasting aligns shapes on their trailing dimension, so where n's own
+// dimensions land depends on the rank alone, never on the other operand's
+// sizes.
+func padShape(n *gorgonia.Node, rank int) (*gorgonia.Node, error) {
+	shape := n.Shape()
+	padded := make([]int, rank)
+	offset := rank - len(shape)
+	for i := range padded {
+		if i < offset {
+			padded[i] = 1
+		} else {
+			padded[i] = shape[i-offset]
 		}
 	}
-	reshapeN1, err := gorgonia.Reshape(n1, dimReshapeN1)
-	if err != nil {
-		return nil, err
-	}
-	return reshapeN1, nil
+	return gorgonia.Reshape(n, padded)
 }
 
 func sameDim(a, b *gorgonia.Node) bool {
