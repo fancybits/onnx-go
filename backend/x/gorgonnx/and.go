@@ -114,16 +114,9 @@ func (a *and) apply(g *Graph, ns ...*Node) error {
 		return err
 	}
 
-	// broadcast() cannot reliably reshape two 0-d scalar operands, so skip
-	// it when the shapes already match (including the 0-d/0-d case).
-	var x, y *gorgonia.Node
-	if children[0].gorgoniaNode.Shape().Eq(children[1].gorgoniaNode.Shape()) {
-		x, y = children[0].gorgoniaNode, children[1].gorgoniaNode
-	} else {
-		x, y, err = broadcast(children[0], children[1])
-		if err != nil {
-			return err
-		}
+	x, y, err := broadcast(children[0], children[1])
+	if err != nil {
+		return err
 	}
 
 	n.gorgoniaNode, err = gorgonia.ApplyOp(&andOp{}, x, y)

@@ -18,47 +18,28 @@ func ggnBroadcast(a, b *gorgonia.Node) (*gorgonia.Node, *gorgonia.Node, error) {
 	return ggnReshapedBroadcast(a, b)
 }
 
+// maxBroadcastDims is the highest rank gorgonia.BroadcastPattern can describe.
+const maxBroadcastDims = 4
+
 func ggnReshapedBroadcast(a, b *gorgonia.Node) (*gorgonia.Node, *gorgonia.Node, error) {
-	// The operand of lower rank is padded with leading dimensions of 1, so that
-	// both have the same rank before the dimension-wise broadcast.
-	reshapedA := a
-	reshapedB := b
-	var err error
-	switch {
-	case len(a.Shape()) == 0:
-		reshapedA, err = padShape(a, len(b.Shape()))
-	case len(b.Shape()) == 0:
-		reshapedB, err = padShape(b, len(a.Shape()))
-	case len(a.Shape()) == 1 && len(b.Shape()) != 1:
-		reshapedA, err = padShape(a, len(b.Shape()))
-	case len(a.Shape()) != 1 && len(b.Shape()) == 1:
-		reshapedB, err = padShape(b, len(a.Shape()))
-	case len(a.Shape()) == 2 && len(b.Shape()) == 2:
-		// No reshaping needed, let Broadcast handle it
-	case len(a.Shape()) == 3 && len(b.Shape()) == 3:
-		// Same rank, let Broadcast handle dimension-wise broadcasting
-	case len(a.Shape()) == 4 && len(b.Shape()) == 4:
-		// Same rank, let Broadcast handle dimension-wise broadcasting
-	case len(a.Shape()) == 3 && len(b.Shape()) == 4:
-		reshapedA, err = gorgonia.Reshape(a, append([]int{1}, a.Shape()...))
-	case len(a.Shape()) == 4 && len(b.Shape()) == 3:
-		reshapedB, err = gorgonia.Reshape(b, append([]int{1}, b.Shape()...))
-	case len(a.Shape()) == 3 && len(b.Shape()) == 2:
-		// Reshape 2D to 3D by prepending a 1: (M, N) -> (1, M, N)
-		reshapedB, err = gorgonia.Reshape(b, append([]int{1}, b.Shape()...))
-	case len(a.Shape()) == 2 && len(b.Shape()) == 3:
-		// Reshape 2D to 3D by prepending a 1: (M, N) -> (1, M, N)
-		reshapedA, err = gorgonia.Reshape(a, append([]int{1}, a.Shape()...))
-	default:
+	rank := len(a.Shape())
+	if len(b.Shape()) > rank {
+		rank = len(b.Shape())
+	}
+	if rank > maxBroadcastDims {
 		return a, b, &onnx.ErrNotImplemented{
 			Message: fmt.Sprintf("broadcast not yet implemented for shape %v, %v", a.Shape(), b.Shape()),
 		}
-
 	}
-	if err != nil {
+
+	var err error
+	if a, err = padShape(a, rank); err != nil {
 		return nil, nil, err
 	}
-	return gorgonia.Broadcast(reshapedA, reshapedB, getBroadcastPattern(reshapedA, reshapedB))
+	if b, err = padShape(b, rank); err != nil {
+		return nil, nil, err
+	}
+	return gorgonia.Broadcast(a, b, getBroadcastPattern(a, b))
 }
 
 // padShape reshapes n to the given rank by prepending dimensions of 1. ONNX
@@ -67,6 +48,9 @@ func ggnReshapedBroadcast(a, b *gorgonia.Node) (*gorgonia.Node, *gorgonia.Node, 
 // sizes.
 func padShape(n *gorgonia.Node, rank int) (*gorgonia.Node, error) {
 	shape := n.Shape()
+	if len(shape) == rank {
+		return n, nil
+	}
 	padded := make([]int, rank)
 	offset := rank - len(shape)
 	for i := range padded {
