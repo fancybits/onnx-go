@@ -18,6 +18,8 @@ type Node struct {
 	// tensor too — possibly one already bound by SetInput before the graph is
 	// built — so the presence of t alone says nothing about provenance.
 	constant bool
+	// output reports that the model returns this node's value.
+	output bool
 	// gorgoniaNode stores a pointer to the node of the exprgraph
 	gorgoniaNode *gorgonia.Node
 }
@@ -80,6 +82,12 @@ func (n *Node) GetTensor() tensor.Tensor {
 // constant. It fulfils the onnx.ConstMarker interface.
 func (n *Node) MarkConst() {
 	n.constant = true
+}
+
+// MarkOutput records that the model returns this node's value. It fulfils the
+// onnx.OutputMarker interface.
+func (n *Node) MarkOutput() {
+	n.output = true
 }
 
 // isConstNode reports whether n carries a compile-time constant tensor, i.e.

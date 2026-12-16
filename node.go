@@ -35,3 +35,11 @@ type DataCarrier interface {
 type ConstMarker interface {
 	MarkConst()
 }
+
+// OutputMarker is a node that records whether it holds an output of the model.
+// The decoder marks every output, because the graph alone does not show them
+// all: an output can also be the input of another node. Implementing it is
+// optional.
+type OutputMarker interface {
+	MarkOutput()
+}
