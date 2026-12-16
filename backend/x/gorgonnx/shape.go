@@ -11,9 +11,28 @@ func init() {
 	register("Shape", func() operator { return new(shape) })
 }
 
-type shape struct{}
+// shape returns the dimensions start (inclusive) to end (exclusive). Both
+// count from the back when negative and are clamped to the rank.
+type shape struct {
+	start int
+	end   *int // nil means up to the last dimension
+}
 
-func (*shape) apply(graph *Graph, nodes ...*Node) error {
+// clampAxis resolves a possibly negative bound against rank.
+func clampAxis(axis, rank int) int {
+	if axis < 0 {
+		axis += rank
+	}
+	if axis < 0 {
+		return 0
+	}
+	if axis > rank {
+		return rank
+	}
+	return axis
+}
+
+func (s *shape) apply(graph *Graph, nodes ...*Node) error {
 	if len(nodes) != 1 {
 		return errors.New("wrong number of input nodes")
 	}
@@ -23,12 +42,19 @@ func (*shape) apply(graph *Graph, nodes ...*Node) error {
 		return err
 	}
 	shapeSlice := children[0].gorgoniaNode.Shape()
-	// ONNX expects shapes to be int64 tensors
-	s := make([]int64, len(shapeSlice))
-	for i, v := range shapeSlice {
-		s[i] = int64(v)
+	start, end := clampAxis(s.start, len(shapeSlice)), len(shapeSlice)
+	if s.end != nil {
+		end = clampAxis(*s.end, len(shapeSlice))
 	}
-	t := tensor.New(tensor.WithShape(len(s)), tensor.WithBacking(s))
+	if start > end {
+		start = end
+	}
+	// ONNX expects shapes to be int64 tensors
+	dims := make([]int64, 0, end-start)
+	for _, v := range shapeSlice[start:end] {
+		dims = append(dims, int64(v))
+	}
+	t := tensor.New(tensor.WithShape(len(dims)), tensor.WithBacking(dims))
 	// Set both t (for immediate access in shape computations) and gorgoniaNode (for graph execution).
 	// The result is unconditionally a compile-time constant: it is read off the
 	// exprgraph's static shapes, which are fixed for the lifetime of a build.
@@ -41,6 +67,21 @@ func (*shape) apply(graph *Graph, nodes ...*Node) error {
 	return nil
 }
 
-func (*shape) init(onnx.Operation) error {
+func (s *shape) init(o onnx.Operation) error {
+	if start, ok := o.Attributes["start"]; ok {
+		v, ok := start.(int64)
+		if !ok {
+			return errors.New("shape: start is not an int64")
+		}
+		s.start = int(v)
+	}
+	if end, ok := o.Attributes["end"]; ok {
+		v, ok := end.(int64)
+		if !ok {
+			return errors.New("shape: end is not an int64")
+		}
+		e := int(v)
+		s.end = &e
+	}
 	return nil
 }

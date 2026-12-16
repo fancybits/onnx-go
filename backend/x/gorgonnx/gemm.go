@@ -101,34 +101,26 @@ func (o *gemm) do32(inputs ...gorgonia.Value) (gorgonia.Value, error) {
 	m := s[0]
 	n := s[1]
 
-	// Initialize backend for result
-	var backend []float32
+	// BLAS accumulates into its output, so the result starts out as the bias.
+	// It must not be the bias tensor's own memory: that may be an initializer,
+	// and the next run would add to this run's result.
+	backend := make([]float32, m*n)
 	beta := o.beta
-
 	if c == nil {
-		// No bias - initialize with zeros and use beta=0
-		backend = make([]float32, m*n)
+		// No bias: nothing to add to the product.
 		beta = 0
 	} else {
-		var ok bool
-		backend, ok = c.Data().([]float32)
-		if c.DataSize() != m*n || !ok {
-			backend = make([]float32, m*n)
-			switch c.DataSize() {
-			case 0:
-				for i := 0; i < len(backend); i++ {
-					backend[i] = c.Data().(float32)
-				}
-			case 1:
-				for i := 0; i < len(backend); i++ {
-					backend[i] = c.Data().([]float32)[0]
-				}
-			case n:
-				for i := 0; i < m; i++ {
-					copy(backend[i*n:(i+1)*n], c.Data().([]float32))
-				}
-			default:
-				return nil, errors.New("Gemm: unhandled shape for C broadcast not fully suported")
+		bias, ok := c.Data().([]float32)
+		if !ok {
+			return nil, fmt.Errorf("gemm: bias is %T, expected []float32", c.Data())
+		}
+		rowStride, colStride, err := biasStrides(c.Shape(), m, n)
+		if err != nil {
+			return nil, err
+		}
+		for i := 0; i < m; i++ {
+			for j := 0; j < n; j++ {
+				backend[i*n+j] = bias[i*rowStride+j*colStride]
 			}
 		}
 	}
@@ -176,34 +168,26 @@ func (o *gemm) do64(inputs ...gorgonia.Value) (gorgonia.Value, error) {
 	m := s[0]
 	n := s[1]
 
-	// Initialize backend for result
-	var backend []float64
+	// BLAS accumulates into its output, so the result starts out as the bias.
+	// It must not be the bias tensor's own memory: that may be an initializer,
+	// and the next run would add to this run's result.
+	backend := make([]float64, m*n)
 	beta := float64(o.beta)
-
 	if c == nil {
-		// No bias - initialize with zeros and use beta=0
-		backend = make([]float64, m*n)
+		// No bias: nothing to add to the product.
 		beta = 0
 	} else {
-		var ok bool
-		backend, ok = c.Data().([]float64)
-		if c.DataSize() != m*n || !ok {
-			backend = make([]float64, m*n)
-			switch c.DataSize() {
-			case 0:
-				for i := 0; i < len(backend); i++ {
-					backend[i] = c.Data().(float64)
-				}
-			case 1:
-				for i := 0; i < len(backend); i++ {
-					backend[i] = c.Data().([]float64)[0]
-				}
-			case n:
-				for i := 0; i < m; i++ {
-					copy(backend[i*n:(i+1)*n], c.Data().([]float64))
-				}
-			default:
-				return nil, errors.New("Gemm: unhandled shape for C broadcast not fully suported")
+		bias, ok := c.Data().([]float64)
+		if !ok {
+			return nil, fmt.Errorf("gemm: bias is %T, expected []float64", c.Data())
+		}
+		rowStride, colStride, err := biasStrides(c.Shape(), m, n)
+		if err != nil {
+			return nil, err
+		}
+		for i := 0; i < m; i++ {
+			for j := 0; j < n; j++ {
+				backend[i*n+j] = bias[i*rowStride+j*colStride]
 			}
 		}
 	}
@@ -240,6 +224,30 @@ func (o *gemm) do64(inputs ...gorgonia.Value) (gorgonia.Value, error) {
 	return tensor.New(tensor.WithShape(m, n), tensor.WithBacking(backend)), nil
 }
 
+// biasStrides returns how far to move in the bias for each row and column of
+// an (m, n) output. A dimension of 1 is broadcast, which is a stride of 0.
+func biasStrides(shape tensor.Shape, m, n int) (row, col int, err error) {
+	rows, cols := 1, 1
+	switch len(shape) {
+	case 1:
+		cols = shape[0]
+	case 2:
+		rows, cols = shape[0], shape[1]
+	default:
+		return 0, 0, fmt.Errorf("gemm: bias of shape %v has too many dimensions", shape)
+	}
+	if (rows != 1 && rows != m) || (cols != 1 && cols != n) {
+		return 0, 0, fmt.Errorf("gemm: bias of shape %v does not broadcast to (%d, %d)", shape, m, n)
+	}
+	if rows != 1 {
+		row = cols
+	}
+	if cols != 1 {
+		col = 1
+	}
+	return row, col, nil
+}
+
 func gorgoniaValueToTensors(inputs ...gorgonia.Value) (tensor.Tensor, tensor.Tensor, tensor.Tensor, error) {
 	var a, b, c tensor.Tensor
 	var ok bool
@@ -267,7 +275,7 @@ func (*gemm) CallsExtern() bool {
 }
 
 func (*gemm) OverwritesInput() int {
-	return 2
+	return -1
 }
 
 func (o *gemm) WriteHash(h hash.Hash) {
@@ -308,6 +316,12 @@ func (o *gemm) apply(g *Graph, ns ...*Node) error {
 	var c *gorgonia.Node
 	if len(children) == 3 {
 		c = children[2].gorgoniaNode
+		if len(c.Shape()) == 0 {
+			var err error
+			if c, err = gorgonia.Reshape(c, tensor.Shape{1}); err != nil {
+				return err
+			}
+		}
 	} else {
 		// Create a zero bias tensor with shape (1,) - will be broadcast
 		zeroBias := tensor.New(tensor.WithShape(1), tensor.WithBacking([]float32{0}))
