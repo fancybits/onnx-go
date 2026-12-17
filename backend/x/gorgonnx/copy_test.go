@@ -197,3 +197,18 @@ func coordsToFlatWithStrides(coords []int, strides []int) int {
 	return idx
 }
 
+func TestTransposeAsBefore(t *testing.T) {
+	r := rand.New(rand.NewSource(1))
+	for i := 0; i < 4000; i++ {
+		x := randomDense(r, copiedTypes[i%len(copiedTypes)], randomShape(r, 2+r.Intn(4))...)
+		perm := r.Perm(x.Dims())
+		// Gorgonia's does nothing for this one; transposeNode never asks for it.
+		if ordered, _ := tensor.IsMonotonicInts(perm); ordered {
+			continue
+		}
+		want, err := tensor.Transpose(x, append([]int(nil), perm...)...)
+		require.NoError(t, err)
+		checkOp(t, &transposeOp{perm: perm}, want.(*tensor.Dense), x)
+	}
+}
+
