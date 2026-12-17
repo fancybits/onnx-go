@@ -315,3 +315,91 @@ func reverseSequenceSwap(t *tensor.Dense, shape tensor.Shape, idx1, idx2 []int, 
 	return nil
 }
 
+func TestCastAsBefore(t *testing.T) {
+	r := rand.New(rand.NewSource(1))
+	types := copiedTypes[:len(copiedTypes)-1] // all but strings
+	for _, from := range types {
+		for _, to := range types {
+			for _, shape := range [][]int{{}, {1}, {3, 5}, {255}, {256}, {2, 257}, {3, 400}} {
+				x := randomDense(r, from, shape...)
+				want := x.Clone().(*tensor.Dense)
+				if from != to {
+					want = tensor.New(tensor.WithShape(shape...), tensor.Of(to))
+					for i := 0; i < x.Shape().TotalSize(); i++ {
+						want.Set(i, oldConvert(x.Get(i), to))
+					}
+				}
+				checkOp(t, &castOp{to: to}, want, x)
+			}
+		}
+	}
+	_, err := (&castOp{to: tensor.Float32}).Do(randomDense(r, tensor.String, 2))
+	require.Error(t, err)
+}
+
+func oldConvert(val interface{}, to tensor.Dtype) interface{} {
+	// Convert to float64 as intermediate
+	var f float64
+	switch v := val.(type) {
+	case float32:
+		f = float64(v)
+	case float64:
+		f = v
+	case int:
+		f = float64(v)
+	case int8:
+		f = float64(v)
+	case int16:
+		f = float64(v)
+	case int32:
+		f = float64(v)
+	case int64:
+		f = float64(v)
+	case uint8:
+		f = float64(v)
+	case uint16:
+		f = float64(v)
+	case uint32:
+		f = float64(v)
+	case uint64:
+		f = float64(v)
+	case bool:
+		if v {
+			f = 1
+		} else {
+			f = 0
+		}
+	default:
+		return val // Can't convert, return as-is
+	}
+
+	// Convert to target type
+	switch to {
+	case tensor.Float32:
+		return float32(f)
+	case tensor.Float64:
+		return f
+	case tensor.Int:
+		return int(f)
+	case tensor.Int8:
+		return int8(f)
+	case tensor.Int16:
+		return int16(f)
+	case tensor.Int32:
+		return int32(f)
+	case tensor.Int64:
+		return int64(f)
+	case tensor.Uint8:
+		return uint8(f)
+	case tensor.Uint16:
+		return uint16(f)
+	case tensor.Uint32:
+		return uint32(f)
+	case tensor.Uint64:
+		return uint64(f)
+	case tensor.Bool:
+		return f != 0
+	default:
+		return val
+	}
+}
