@@ -28,6 +28,23 @@ func geluGo[T Float](out, x []T) {
 	}
 }
 
+// Relu sets out to 0 where x is less than that and to x elsewhere, with up to the
+// given number of threads. NaN and -0 are not less.
+func Relu[T Float](threads int, out, x []T) {
+	t := bestTile[T]()
+	Elementwise(threads, len(x), func(from, to int) { t.relu(out[from:to], x[from:to]) })
+}
+
+func reluGo[T Float](out, x []T) {
+	out = out[:len(x)]
+	for i, v := range x {
+		if v < 0 {
+			v = 0
+		}
+		out[i] = v
+	}
+}
+
 // Binary is an operation on two numbers.
 type Binary byte
 

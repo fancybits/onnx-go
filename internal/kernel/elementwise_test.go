@@ -86,6 +86,36 @@ func TestGelu(t *testing.T) {
 	}
 }
 
+func TestRelu(t *testing.T) {
+	var x []float32
+	for bits := uint64(0); bits < 1<<32; bits += 4099 {
+		x = append(x, math.Float32frombits(uint32(bits)))
+	}
+	x = append(x, 0, float32(math.Copysign(0, -1)), float32(math.Inf(1)), float32(math.Inf(-1)), float32(math.NaN()),
+		math.Float32frombits(0xffc00000), 1e-45, -1e-45)
+	for _, tl := range tiles32 {
+		out := make([]float32, len(x))
+		tl.relu(out, x)
+		for i, v := range x {
+			want := v
+			if v < 0 {
+				want = 0
+			}
+			// The bits, because -0 equals 0 and NaN nothing.
+			if math.Float32bits(want) != math.Float32bits(out[i]) {
+				require.Fail(t, tl.name, "%x gives %x", math.Float32bits(v), math.Float32bits(out[i]))
+			}
+		}
+		for n := 0; n < 40; n++ {
+			part := make([]float32, n+1)
+			part[n] = 7
+			tl.relu(part, x[len(x)/2+1000:][:n])
+			assert.Equal(t, out[len(x)/2+1000:][:n], part[:n], tl.name)
+			assert.Equal(t, float32(7), part[n], "%s wrote past the end", tl.name)
+		}
+	}
+}
+
 func testBroadcast[T Float](t *testing.T, tl tile[T]) {
 	r := rand.New(rand.NewSource(1))
 	for i := 0; i < 2000; i++ {
