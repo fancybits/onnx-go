@@ -45,11 +45,42 @@ func TestErf(t *testing.T) {
 			require.Equal(t, math.Signbit(float64(v)), math.Signbit(float64(out[i])), "%s: sign of erf(%v)", tl.name, v)
 		}
 		// The position and what is around it make no difference.
-		for n := 0; n < 20; n++ {
+		for n := 0; n < 40; n++ {
 			part := make([]float32, n+1)
 			part[n] = 7
 			tl.erf(part, x[1000:1000+n])
 			assert.Equal(t, out[1000:1000+n], part[:n], tl.name)
+			assert.Equal(t, float32(7), part[n], "%s wrote past the end", tl.name)
+		}
+	}
+}
+
+func TestGelu(t *testing.T) {
+	x := []float32{0, float32(math.Copysign(0, -1)), float32(math.Inf(1)), float32(math.NaN()), 1e30}
+	for v := float32(-20); v < 20; v += 0.0037 {
+		x = append(x, v)
+	}
+	for _, tl := range tiles32 {
+		out := make([]float32, len(x))
+		tl.gelu(out, x)
+		for i, v := range x {
+			want := float64(v) * math.Erfc(-float64(v)/math.Sqrt2) / 2
+			if want != want {
+				require.True(t, out[i] != out[i], "%s: %v gives %v", tl.name, v, out[i])
+				continue
+			}
+			if math.IsInf(want, 0) {
+				require.Equal(t, float32(want), out[i], tl.name)
+				continue
+			}
+			// erf(...) + 1 is only as exact as a number near 1.
+			require.InDelta(t, want, out[i], 3e-7*math.Max(1, math.Abs(want)), "%s: %v", tl.name, v)
+		}
+		for n := 0; n < 40; n++ {
+			part := make([]float32, n+1)
+			part[n] = 7
+			tl.gelu(part, x[2000:2000+n])
+			assert.Equal(t, out[2000:2000+n], part[:n], tl.name)
 			assert.Equal(t, float32(7), part[n], "%s wrote past the end", tl.name)
 		}
 	}

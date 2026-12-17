@@ -161,7 +161,7 @@ func TestPopulateExprgraph_simple(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err = g.populateExprgraph()
+	err = g.populateExprgraph(nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,7 +251,7 @@ func TestPopulateExprgraph_complex(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err = g.populateExprgraph()
+	err = g.populateExprgraph(nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -10,7 +10,7 @@ import (
 )
 
 // populateExprgraph by walking through the graph
-func (g *Graph) populateExprgraph() error {
+func (g *Graph) populateExprgraph(gelus map[*Node]*Node, parts map[*Node]bool) error {
 	if len(g.groups) == 0 {
 		return errors.New("cannot populate the graph because ApplyOperation have not been called")
 	}
@@ -28,8 +28,12 @@ func (g *Graph) populateExprgraph() error {
 			}
 		}
 	}
-	nodes := make([][]*Node, len(g.groups))
-	copy(nodes, g.groups)
+	nodes := make([][]*Node, 0, len(g.groups))
+	for _, group := range g.groups {
+		if !parts[group[0]] {
+			nodes = append(nodes, group)
+		}
+	}
 	for len(nodes) > 0 {
 		initialLen := len(nodes)
 		// Every errNotReady of the pass, kept so that a pass which makes no
@@ -39,6 +43,16 @@ func (g *Graph) populateExprgraph() error {
 		// on each other.
 		var deferred []error
 		for i := 0; i < len(nodes); i++ {
+			if x := gelus[nodes[i][0]]; x != nil {
+				if x.gorgoniaNode == nil {
+					continue
+				}
+				if err := g.applyGelu(nodes[i][0], x); err != nil {
+					return err
+				}
+				nodes = append(nodes[:i], nodes[i+1:]...)
+				continue
+			}
 			nilChild := false
 			for _, n := range nodes[i] {
 				//if n.operation != nil {

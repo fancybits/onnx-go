@@ -137,7 +137,7 @@ func (s *split) apply(g *Graph, ns ...*Node) error {
 			if !ok {
 				return fmt.Errorf("split: data must be a dense tensor")
 			}
-			result, err := doSlice(dataD, starts, ends, axes, steps)
+			result, err := doSlice(nil, dataD, starts, ends, axes, steps)
 			if err != nil {
 				return fmt.Errorf("split constant: %w", err)
 			}
