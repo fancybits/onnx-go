@@ -42,6 +42,16 @@ func newReluOp(alpha float32, t *threads) *elementwiseOp {
 }
 
 func leak[T float32 | float64 | int32 | int64](threads int, dst, src []T, alpha T) {
+	if alpha == 0 {
+		switch src := any(src).(type) {
+		case []float32:
+			kernel.Relu(threads, any(dst).([]float32), src)
+			return
+		case []float64:
+			kernel.Relu(threads, any(dst).([]float64), src)
+			return
+		}
+	}
 	kernel.Elementwise(threads, len(src), func(from, to int) { leakRange(dst[from:to], src[from:to], alpha) })
 }
 

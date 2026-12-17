@@ -86,6 +86,111 @@ func TestGelu(t *testing.T) {
 	}
 }
 
+func TestRelu(t *testing.T) {
+	var x []float32
+	for bits := uint64(0); bits < 1<<32; bits += 4099 {
+		x = append(x, math.Float32frombits(uint32(bits)))
+	}
+	x = append(x, 0, float32(math.Copysign(0, -1)), float32(math.Inf(1)), float32(math.Inf(-1)), float32(math.NaN()),
+		math.Float32frombits(0xffc00000), 1e-45, -1e-45)
+	for _, tl := range tiles32 {
+		out := make([]float32, len(x))
+		tl.relu(out, x)
+		for i, v := range x {
+			want := v
+			if v < 0 {
+				want = 0
+			}
+			// The bits, because -0 equals 0 and NaN nothing.
+			if math.Float32bits(want) != math.Float32bits(out[i]) {
+				require.Fail(t, tl.name, "%x gives %x", math.Float32bits(v), math.Float32bits(out[i]))
+			}
+		}
+		for n := 0; n < 40; n++ {
+			part := make([]float32, n+1)
+			part[n] = 7
+			tl.relu(part, x[len(x)/2+1000:][:n])
+			assert.Equal(t, out[len(x)/2+1000:][:n], part[:n], tl.name)
+			assert.Equal(t, float32(7), part[n], "%s wrote past the end", tl.name)
+		}
+	}
+}
+
+// The rows of a result are computed many at a time. However they are split up,
+// the result is that of one element at a time, for odd numbers too.
+func TestBroadcastRows(t *testing.T) {
+	nan, inf, negZero := float32(math.NaN()), float32(math.Inf(1)), float32(math.Copysign(0, -1))
+	odd := []float32{nan, inf, -inf, 0, negZero, 1e38, -1e38, 1e-45, 1}
+	r := rand.New(rand.NewSource(1))
+	numbers := func(n int) []float32 {
+		x := random[float32](r, n)
+		for i := range x {
+			if r.Intn(4) == 0 {
+				x[i] = odd[r.Intn(len(odd))]
+			}
+		}
+		return x
+	}
+	for _, tl := range tiles32 {
+		for _, last := range []int{1, 2, 3, 5, 15, 16, 17, 48, 67} {
+			shape := []int{5, 9, last}
+			a := numbers(5 * 9 * last)
+			for _, shapeB := range [][]int{{1, 9, 1}, {5, 9, 1}, {5, 1, last}, {1, 1, last}, {1, 9, last}, {5, 1, 1}, {1, 1, 1}, {5, 9, last}} {
+				b := numbers(shapeB[0] * shapeB[1] * shapeB[2])
+				for _, op := range []Binary{Add, Sub, Mul, Div} {
+					for threads := 1; threads < 4; threads++ {
+						for _, swap := range []bool{false, true} {
+							out := make([]float32, len(a)+1)
+							out[len(a)] = 7
+							if swap {
+								broadcast(tl, threads, op, out[:len(a)], b, a, shape, shapeB, shape)
+							} else {
+								broadcast(tl, threads, op, out[:len(a)], a, b, shape, shape, shapeB)
+							}
+							require.Equal(t, float32(7), out[len(a)], "%s wrote past the end", tl.name)
+							for i, got := range out[:len(a)] {
+								at := (i/last/9%shapeB[0]*shapeB[1]+i/last%9%shapeB[1])*shapeB[2] + i%last%shapeB[2]
+								x, y := a[i], b[at]
+								if swap {
+									x, y = y, x
+								}
+								want := map[Binary]float32{Add: x + y, Sub: x - y, Mul: x * y, Div: x / y}[op]
+								if math.Float32bits(want) != math.Float32bits(got) && (want == want || got == got) {
+									require.Fail(t, tl.name, "%v %c %v of %v and %v (swapped %v) gives %v, want %v", x, op, y, shape, shapeB, swap, got, want)
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+// Threads share the memory of the result, so each has to stay within its part.
+func TestBroadcastRangeStaysInside(t *testing.T) {
+	const n, rows = 17, 12
+	dims := []dim{{n: n, da: 1}, {n: 4, da: n, db: 1}, {n: 3, da: 4 * n}}
+	a, b := random[float32](rand.New(rand.NewSource(1)), n*rows), []float32{1, 2, 3, 4}
+	for _, tl := range tiles32 {
+		for from := 0; from <= n*rows; from++ {
+			for to := from; to <= n*rows; to++ {
+				out := make([]float32, n*rows)
+				broadcastRange(tl, Add, out, a, b, dims, from, to)
+				for i, got := range out {
+					want := float32(0)
+					if i >= from && i < to {
+						want = a[i] + b[i/n%4]
+					}
+					if got != want {
+						require.Fail(t, tl.name, "element %d of [%d, %d) is %v, want %v", i, from, to, got, want)
+					}
+				}
+			}
+		}
+	}
+}
+
 func testBroadcast[T Float](t *testing.T, tl tile[T]) {
 	r := rand.New(rand.NewSource(1))
 	for i := 0; i < 2000; i++ {

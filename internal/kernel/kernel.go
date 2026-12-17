@@ -35,8 +35,10 @@ type tile[T Float] struct {
 	erf func(out, x []T)
 	// gelu sets out to x * (erf(x/sqrt(2)) + 1) / 2.
 	gelu func(out, x []T)
-	// binary sets out[i] to a[i*da] op b[i*db]. da and db are 0 or 1.
-	binary func(op Binary, out, a []T, da int, b []T, db int)
+	// relu sets out to 0 where x is less than that and to x elsewhere.
+	relu func(out, x []T)
+	// binary sets the rows of out, n elements each, to a op b.
+	binary func(op Binary, out []T, n int, a, b operand[T])
 }
 
 // grid is where the elements of a filter fall on its input: kw columns dx apart
@@ -48,9 +50,9 @@ type grid struct{ planes, plane, kh, dy, kw, dx int }
 const blockTerms = 256
 
 // tiles32 lists the versions this CPU can run, the fastest last.
-var tiles32 = []tile[float32]{{name: "go", m: 4, n: 4, run: tileGo[float32], row: rowGo[float32], gather: gatherGo[float32], erf: erfGo[float32], gelu: geluGo[float32], binary: binaryGo[float32]}}
+var tiles32 = []tile[float32]{{name: "go", m: 4, n: 4, run: tileGo[float32], row: rowGo[float32], gather: gatherGo[float32], erf: erfGo[float32], gelu: geluGo[float32], relu: reluGo[float32], binary: binaryGo[float32]}}
 
-var tile64 = tile[float64]{name: "go", m: 4, n: 4, run: tileGo[float64], row: rowGo[float64], gather: gatherGo[float64], erf: erfGo[float64], gelu: geluGo[float64], binary: binaryGo[float64]}
+var tile64 = tile[float64]{name: "go", m: 4, n: 4, run: tileGo[float64], row: rowGo[float64], gather: gatherGo[float64], erf: erfGo[float64], gelu: geluGo[float64], relu: reluGo[float64], binary: binaryGo[float64]}
 
 func bestTile[T Float]() tile[T] {
 	if t, ok := any(tiles32[len(tiles32)-1]).(tile[T]); ok {

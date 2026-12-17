@@ -33,26 +33,6 @@ func flatToCoordsInPlace(idx int, shape tensor.Shape, coords []int) {
 	}
 }
 
-// coordsToFlat converts multi-dimensional coordinates to a flat index
-func coordsToFlat(coords []int, shape tensor.Shape) int {
-	idx := 0
-	stride := 1
-	for i := len(shape) - 1; i >= 0; i-- {
-		idx += coords[i] * stride
-		stride *= shape[i]
-	}
-	return idx
-}
-
-// coordsToFlatWithStrides converts multi-dimensional coordinates to a flat index using precomputed strides
-func coordsToFlatWithStrides(coords []int, strides []int) int {
-	idx := 0
-	for i, c := range coords {
-		idx += c * strides[i]
-	}
-	return idx
-}
-
 // staticTensorFromNode retrieves a tensor an operator cannot build its part of
 // the graph without: a target shape, an axis list, a repeat count. Such a value
 // determines the output shape or the structure of the op itself, so it has to

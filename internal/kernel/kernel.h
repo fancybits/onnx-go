@@ -23,21 +23,27 @@ void kernel_sse2_8x4(KERNEL_ARGS);
 kernel_fn kernel_avx2_6x16(void);
 #endif
 
-// out[i] = erf(x[i]), or x[i] * (erf(x[i] / sqrt(2)) + 1) / 2
+// out[i] = erf(x[i]), or x[i] * (erf(x[i] / sqrt(2)) + 1) / 2, or 0 if x[i] < 0 and
+// x[i] if not, which leaves a NaN and -0 as they are
 typedef void (*kernel_erf_fn)(float *out, const float *x, int64_t n);
 
-// out[i] = a[i*da] op b[i*db], with da and db 0 or 1, and op one of + - * /
-typedef void (*kernel_binary_fn)(float *out, const float *a, int64_t da,
-                                 const float *b, int64_t db, int64_t n, int op);
+// For each of the rows, with da and db 0 or 1, and op one of + - * /:
+//   out[r*n + i] = a[r*rowa + i*da] op b[r*rowb + i*db]
+#define BINARY_ARGS                                                            \
+  float *out, int64_t n, const float *a, int64_t da, int64_t rowa,             \
+      const float *b, int64_t db, int64_t rowb, int64_t rows, int op
+
+typedef void (*kernel_binary_fn)(BINARY_ARGS);
 
 void kernel_erf(float *out, const float *x, int64_t n);
 void kernel_gelu(float *out, const float *x, int64_t n);
-void kernel_binary(float *out, const float *a, int64_t da, const float *b,
-                   int64_t db, int64_t n, int op);
+void kernel_relu(float *out, const float *x, int64_t n);
+void kernel_binary(BINARY_ARGS);
 #if defined(__x86_64__)
 // Return NULL like kernel_avx2_6x16.
 kernel_erf_fn kernel_avx2_erf(void);
 kernel_erf_fn kernel_avx2_gelu(void);
+kernel_erf_fn kernel_avx2_relu(void);
 kernel_binary_fn kernel_avx2_binary(void);
 #endif
 

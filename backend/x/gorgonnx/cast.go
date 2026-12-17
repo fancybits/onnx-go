@@ -47,95 +47,129 @@ func (c *castOp) Do(inputs ...gorgonia.Value) (gorgonia.Value, error) {
 	if len(inputs) != 1 {
 		return nil, fmt.Errorf("cast: expected 1 input, got %d", len(inputs))
 	}
-
-	input, ok := inputs[0].(*tensor.Dense)
-	if !ok {
-		return nil, fmt.Errorf("cast: only dense tensors are supported")
+	input, err := denseValue(inputs[0])
+	if err != nil {
+		return nil, fmt.Errorf("cast: %w", err)
 	}
-
-	// If already the target type, return as-is
 	if input.Dtype() == c.to {
 		return input.Clone().(tensor.Tensor), nil
 	}
-
-	// Create output tensor with target type
-	result := tensor.New(tensor.WithShape(input.Shape()...), tensor.Of(c.to))
-
-	// Convert values using flat index access
-	size := input.Shape().TotalSize()
-	for i := 0; i < size; i++ {
-		val := input.Get(i)
-		converted := convertValue(val, c.to)
-		result.Set(i, converted)
+	result := tensor.New(tensor.WithShape(input.Shape().Clone()...), tensor.Of(c.to))
+	src, err := elements(input)
+	if err != nil {
+		return nil, fmt.Errorf("cast: %w", err)
 	}
-
+	dst, err := elements(result)
+	if err != nil {
+		return nil, fmt.Errorf("cast: %w", err)
+	}
+	if !convert(dst, src, input.Shape().TotalSize()) {
+		return nil, fmt.Errorf("cast: cannot convert %v to %v", input.Dtype(), c.to)
+	}
 	return result, nil
 }
 
-func convertValue(val interface{}, to tensor.Dtype) interface{} {
-	// Convert to float64 as intermediate
-	var f float64
-	switch v := val.(type) {
-	case float32:
-		f = float64(v)
-	case float64:
-		f = v
-	case int:
-		f = float64(v)
-	case int8:
-		f = float64(v)
-	case int16:
-		f = float64(v)
-	case int32:
-		f = float64(v)
-	case int64:
-		f = float64(v)
-	case uint8:
-		f = float64(v)
-	case uint16:
-		f = float64(v)
-	case uint32:
-		f = float64(v)
-	case uint64:
-		f = float64(v)
-	case bool:
-		if v {
-			f = 1
-		} else {
-			f = 0
+// convert sets the n elements of dst to those of src, converted to its type. It
+// reports false for a type it does not know.
+//
+// All go through float64, some at a time, so that it takes one loop for every type
+// instead of one for every pair.
+func convert(dst, src interface{}, n int) bool {
+	var buf [256]float64
+	for at := 0; at < n; at += len(buf) {
+		part := buf[:]
+		if n-at < len(part) {
+			part = part[:n-at]
+		}
+		if !toFloat64s(part, src, at) || !fromFloat64s(dst, at, part) {
+			return false
+		}
+	}
+	return true
+}
+
+// toFloat64s sets dst to the elements of src from at on.
+func toFloat64s(dst []float64, src interface{}, at int) bool {
+	switch src := src.(type) {
+	case []float32:
+		convertTo(dst, src[at:])
+	case []float64:
+		convertTo(dst, src[at:])
+	case []int:
+		convertTo(dst, src[at:])
+	case []int8:
+		convertTo(dst, src[at:])
+	case []int16:
+		convertTo(dst, src[at:])
+	case []int32:
+		convertTo(dst, src[at:])
+	case []int64:
+		convertTo(dst, src[at:])
+	case []uint8:
+		convertTo(dst, src[at:])
+	case []uint16:
+		convertTo(dst, src[at:])
+	case []uint32:
+		convertTo(dst, src[at:])
+	case []uint64:
+		convertTo(dst, src[at:])
+	case []bool:
+		for i, v := range src[at:][:len(dst)] {
+			dst[i] = 0
+			if v {
+				dst[i] = 1
+			}
 		}
 	default:
-		return val // Can't convert, return as-is
+		return false
 	}
+	return true
+}
 
-	// Convert to target type
-	switch to {
-	case tensor.Float32:
-		return float32(f)
-	case tensor.Float64:
-		return f
-	case tensor.Int:
-		return int(f)
-	case tensor.Int8:
-		return int8(f)
-	case tensor.Int16:
-		return int16(f)
-	case tensor.Int32:
-		return int32(f)
-	case tensor.Int64:
-		return int64(f)
-	case tensor.Uint8:
-		return uint8(f)
-	case tensor.Uint16:
-		return uint16(f)
-	case tensor.Uint32:
-		return uint32(f)
-	case tensor.Uint64:
-		return uint64(f)
-	case tensor.Bool:
-		return f != 0
+// fromFloat64s sets the elements of dst from at on to src.
+func fromFloat64s(dst interface{}, at int, src []float64) bool {
+	switch dst := dst.(type) {
+	case []float32:
+		convertTo(dst[at:][:len(src)], src)
+	case []float64:
+		convertTo(dst[at:][:len(src)], src)
+	case []int:
+		convertTo(dst[at:][:len(src)], src)
+	case []int8:
+		convertTo(dst[at:][:len(src)], src)
+	case []int16:
+		convertTo(dst[at:][:len(src)], src)
+	case []int32:
+		convertTo(dst[at:][:len(src)], src)
+	case []int64:
+		convertTo(dst[at:][:len(src)], src)
+	case []uint8:
+		convertTo(dst[at:][:len(src)], src)
+	case []uint16:
+		convertTo(dst[at:][:len(src)], src)
+	case []uint32:
+		convertTo(dst[at:][:len(src)], src)
+	case []uint64:
+		convertTo(dst[at:][:len(src)], src)
+	case []bool:
+		dst = dst[at:]
+		for i, v := range src {
+			dst[i] = v != 0
+		}
 	default:
-		return val
+		return false
+	}
+	return true
+}
+
+type number interface {
+	float32 | float64 | int | int8 | int16 | int32 | int64 | uint8 | uint16 | uint32 | uint64
+}
+
+func convertTo[D, S number](dst []D, src []S) {
+	src = src[:len(dst)]
+	for i := range dst {
+		dst[i] = D(src[i])
 	}
 }
 

@@ -130,6 +130,9 @@
 #define GELU_BEFORE(i) const VEC x##i = v##i; v##i = MUL(v##i, DUP(0.707106781f));
 #define GELU_AFTER(i) r##i = MUL(MUL(x##i, ADD(r##i, DUP(1.0f))), DUP(0.5f));
 
+#define RELU EACH(RELU_ONE)
+#define RELU_ONE(i) const VEC r##i = IF_GT(DUP(0.0f), v##i, DUP(0.0f), v##i);
+
 // The compiler vectorizes these.
 #define BINARY_LOOPS(OP)                                                       \
   if (da && db) {                                                              \
@@ -145,17 +148,15 @@
     for (int64_t i = 0; i < n; i++) to[i] = s;                                 \
   }
 
-#define BINARY_ARGS                                                            \
-  float *out, const float *a, int64_t da, const float *b, int64_t db,          \
-      int64_t n, int op
-
 #define BINARY                                                                 \
-  float *restrict to = out;                                                    \
-  switch (op) {                                                                \
-  case '+': BINARY_LOOPS(+) break;                                             \
-  case '-': BINARY_LOOPS(-) break;                                             \
-  case '*': BINARY_LOOPS(*) break;                                             \
-  case '/': BINARY_LOOPS(/) break;                                             \
+  for (; rows > 0; rows--, out += n, a += rowa, b += rowb) {                   \
+    float *restrict to = out;                                                  \
+    switch (op) {                                                              \
+    case '+': BINARY_LOOPS(+) break;                                           \
+    case '-': BINARY_LOOPS(-) break;                                           \
+    case '*': BINARY_LOOPS(*) break;                                           \
+    case '/': BINARY_LOOPS(/) break;                                           \
+    }                                                                          \
   }
 
 void kernel_binary(BINARY_ARGS) { BINARY }
@@ -186,6 +187,7 @@ void kernel_binary(BINARY_ARGS) { BINARY }
 
 void kernel_erf(float *out, const float *x, int64_t n) { MAP(4, ERF) }
 void kernel_gelu(float *out, const float *x, int64_t n) { MAP(4, GELU) }
+void kernel_relu(float *out, const float *x, int64_t n) { MAP(4, RELU) }
 
 #if !defined(__clang__) && __GNUC__ < 5
 // GCC 4.8, which builds some arm64 releases, gets each weight to the vector
@@ -244,6 +246,7 @@ static inline __m128 sse2_select(__m128 m, __m128 x, __m128 y) {
 
 void kernel_erf(float *out, const float *x, int64_t n) { MAP(4, ERF) }
 void kernel_gelu(float *out, const float *x, int64_t n) { MAP(4, GELU) }
+void kernel_relu(float *out, const float *x, int64_t n) { MAP(4, RELU) }
 
 void kernel_sse2_4x8(KERNEL_ARGS) {
   TILE(ROWS4, 4, 4)
@@ -353,12 +356,16 @@ static void avx2_erf(float *out, const float *x, int64_t n) { MAP(8, ERF) }
 __attribute__((target("avx2,fma")))
 static void avx2_gelu(float *out, const float *x, int64_t n) { MAP(8, GELU) }
 
+__attribute__((target("avx2,fma")))
+static void avx2_relu(float *out, const float *x, int64_t n) { MAP(8, RELU) }
+
 __attribute__((target("avx2")))
 static void avx2_binary(BINARY_ARGS) { BINARY }
 
 kernel_fn kernel_avx2_6x16(void) { return avx2_6x16; }
 kernel_erf_fn kernel_avx2_erf(void) { return avx2_erf; }
 kernel_erf_fn kernel_avx2_gelu(void) { return avx2_gelu; }
+kernel_erf_fn kernel_avx2_relu(void) { return avx2_relu; }
 kernel_binary_fn kernel_avx2_binary(void) { return avx2_binary; }
 
 #else
@@ -366,6 +373,7 @@ kernel_binary_fn kernel_avx2_binary(void) { return avx2_binary; }
 kernel_fn kernel_avx2_6x16(void) { return NULL; }
 kernel_erf_fn kernel_avx2_erf(void) { return NULL; }
 kernel_erf_fn kernel_avx2_gelu(void) { return NULL; }
+kernel_erf_fn kernel_avx2_relu(void) { return NULL; }
 kernel_binary_fn kernel_avx2_binary(void) { return NULL; }
 
 #endif

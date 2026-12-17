@@ -3,9 +3,12 @@ package gorgonnx
 import (
 	"errors"
 	"fmt"
+	"hash"
 
+	"github.com/chewxy/hm"
 	"github.com/owulveryck/onnx-go"
 	"gorgonia.org/gorgonia"
+	"gorgonia.org/tensor"
 )
 
 func init() {
@@ -50,7 +53,7 @@ func (t *transpose) apply(g *Graph, ns ...*Node) error {
 	if rank < 2 {
 		return (&identity{}).apply(g, ns...)
 	}
-	n.gorgoniaNode, err = gorgonia.Transpose(children[0].gorgoniaNode, perm...)
+	n.gorgoniaNode, err = transposeNode(children[0].gorgoniaNode, perm)
 	return err
 }
 
@@ -65,3 +68,79 @@ func (t *transpose) init(o onnx.Operation) error {
 	}
 	return nil
 }
+
+// transposeNode returns x with its dimensions in another order: dimension i of the
+// result is dimension perm[i] of x.
+func transposeNode(x *gorgonia.Node, perm []int) (*gorgonia.Node, error) {
+	seen := make([]bool, x.Dims())
+	same := true
+	for i, p := range perm {
+		if p < 0 || p >= len(seen) || seen[p] {
+			return nil, fmt.Errorf("transpose: %v is not an order of %d dimensions", perm, len(seen))
+		}
+		seen[p] = true
+		same = same && p == i
+	}
+	if same {
+		return x, nil
+	}
+	return gorgonia.ApplyOp(&transposeOp{perm: perm}, x)
+}
+
+// transposeOp reorders dimensions. Gorgonia has one too, which looks up the
+// position of every element and then copies all of them a second time.
+type transposeOp struct {
+	pureOp
+	perm []int
+}
+
+func (t *transposeOp) Arity() int { return 1 }
+
+func (t *transposeOp) Type() hm.Type {
+	a := hm.TypeVariable('a')
+	return hm.NewFnType(a, a)
+}
+
+func (t *transposeOp) InferShape(inputs ...gorgonia.DimSizer) (tensor.Shape, error) {
+	shape, ok := inputs[0].(tensor.Shape)
+	if !ok || len(shape) != len(t.perm) {
+		return nil, fmt.Errorf("%v: unexpected input shape %v", t, inputs[0])
+	}
+	out := make(tensor.Shape, len(shape))
+	for i, p := range t.perm {
+		out[i] = shape[p]
+	}
+	return out, nil
+}
+
+func (t *transposeOp) Do(inputs ...gorgonia.Value) (gorgonia.Value, error) {
+	x, err := denseValue(inputs[0])
+	if err != nil {
+		return nil, fmt.Errorf("%v: %w", t, err)
+	}
+	shape, err := t.InferShape(x.Shape())
+	if err != nil {
+		return nil, err
+	}
+	out := tensor.New(tensor.WithShape(shape...), tensor.Of(x.Dtype()))
+	if shape.TotalSize() == 0 {
+		return out, nil
+	}
+	stride, strides := 1, make([]int, len(shape)) // of x
+	for i := len(strides) - 1; i >= 0; i-- {
+		strides[i] = stride
+		stride *= x.Shape()[i]
+	}
+	steps := make([]int, len(shape))
+	for i, p := range t.perm {
+		steps[i] = strides[p]
+	}
+	if !copyStrided(out.Data(), x.Data(), shape, 0, steps) {
+		return nil, fmt.Errorf("%v: unsupported type %v", t, x.Dtype())
+	}
+	return out, nil
+}
+
+func (t *transposeOp) String() string        { return fmt.Sprintf("Transpose%v", t.perm) }
+func (t *transposeOp) WriteHash(h hash.Hash) { writeString(h, t) }
+func (t *transposeOp) Hashcode() uint32      { return hashString(t) }

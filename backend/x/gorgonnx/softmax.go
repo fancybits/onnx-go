@@ -60,13 +60,13 @@ func (s *stableSoftmax) apply(g *Graph, ns ...*Node) error {
 		perm[i] = i
 	}
 	perm[axis], perm[rank-1] = rank-1, axis
-	if x, err = gorgonia.Transpose(x, perm...); err != nil {
+	if x, err = transposeNode(x, perm); err != nil {
 		return err
 	}
 	if x, err = softmaxFrom(x, rank-1); err != nil {
 		return err
 	}
-	n.gorgoniaNode, err = gorgonia.Transpose(x, perm...)
+	n.gorgoniaNode, err = transposeNode(x, perm)
 	return err
 }
 
