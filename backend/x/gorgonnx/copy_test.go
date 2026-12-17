@@ -212,3 +212,106 @@ func TestTransposeAsBefore(t *testing.T) {
 	}
 }
 
+func TestReverseSequenceAsBefore(t *testing.T) {
+	r := rand.New(rand.NewSource(1))
+	for i := 0; i < 4000; i++ {
+		x := randomDense(r, copiedTypes[i%len(copiedTypes)], randomShape(r, 2+r.Intn(3))...)
+		axes := r.Perm(x.Dims())
+		op := &reverseSequenceOp{batchAxis: axes[0], timeAxis: axes[1]}
+		for b := 0; b < x.Shape()[axes[0]]; b++ {
+			op.seqLens = append(op.seqLens, int64(r.Intn(10)-1)) // also more than there are
+		}
+		checkOp(t, op, oldReverseSequence(op, x), x)
+	}
+}
+
+func TestReverseSequenceChecksItsParameters(t *testing.T) {
+	x := tensor.New(tensor.WithShape(2, 2), tensor.Of(tensor.Float32))
+	for _, op := range []*reverseSequenceOp{
+		{batchAxis: 1, timeAxis: 1, seqLens: []int64{1, 1}},
+		{batchAxis: 2, timeAxis: 0, seqLens: []int64{1, 1}},
+		{batchAxis: 0, timeAxis: -1, seqLens: []int64{1, 1}},
+		{batchAxis: 0, timeAxis: 1, seqLens: []int64{1}},
+	} {
+		_, err := op.Do(x)
+		require.Error(t, err, "%+v", op)
+	}
+}
+
+// oldReverseSequence swaps one element at a time.
+func oldReverseSequence(r *reverseSequenceOp, input *tensor.Dense) *tensor.Dense {
+	inputShape := input.Shape()
+	result := input.Clone().(*tensor.Dense)
+
+	// For each batch, reverse the first seqLen elements along the time axis
+	batchSize := inputShape[r.batchAxis]
+	timeSize := inputShape[r.timeAxis]
+
+	for b := 0; b < batchSize; b++ {
+		seqLen := int(r.seqLens[b])
+		if seqLen > timeSize {
+			seqLen = timeSize
+		}
+
+		// Reverse the elements from 0 to seqLen-1 along the time axis for this batch
+		for t := 0; t < seqLen/2; t++ {
+			reverseT := seqLen - 1 - t
+
+			// Get indices for the two positions to swap
+			idx1 := make([]int, len(inputShape))
+			idx2 := make([]int, len(inputShape))
+
+			idx1[r.batchAxis] = b
+			idx1[r.timeAxis] = t
+			idx2[r.batchAxis] = b
+			idx2[r.timeAxis] = reverseT
+
+			// For other dimensions, iterate over all possible values
+			err := reverseSequenceSwap(result, inputShape, idx1, idx2, 0, r.batchAxis, r.timeAxis)
+			if err != nil {
+				panic(err)
+			}
+		}
+	}
+
+	return result
+}
+
+// reverseSequenceSwap recursively swaps elements along non-batch/time dimensions
+
+func reverseSequenceSwap(t *tensor.Dense, shape tensor.Shape, idx1, idx2 []int, dim, batchAxis, timeAxis int) error {
+	if dim >= len(shape) {
+		// Base case: perform the swap
+		val1, err := t.At(idx1...)
+		if err != nil {
+			return err
+		}
+		val2, err := t.At(idx2...)
+		if err != nil {
+			return err
+		}
+		if err := t.SetAt(val2, idx1...); err != nil {
+			return err
+		}
+		if err := t.SetAt(val1, idx2...); err != nil {
+			return err
+		}
+		return nil
+	}
+
+	// Skip batch and time axes (already handled in outer loop)
+	if dim == batchAxis || dim == timeAxis {
+		return reverseSequenceSwap(t, shape, idx1, idx2, dim+1, batchAxis, timeAxis)
+	}
+
+	// Iterate over this dimension
+	for i := 0; i < shape[dim]; i++ {
+		idx1[dim] = i
+		idx2[dim] = i
+		if err := reverseSequenceSwap(t, shape, idx1, idx2, dim+1, batchAxis, timeAxis); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+

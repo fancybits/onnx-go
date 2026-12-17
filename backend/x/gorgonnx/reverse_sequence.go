@@ -42,84 +42,45 @@ func (r *reverseSequenceOp) Do(inputs ...gorgonia.Value) (gorgonia.Value, error)
 	if len(inputs) != 1 {
 		return nil, fmt.Errorf("reverseSequence: expected 1 input, got %d", len(inputs))
 	}
-
-	input, ok := inputs[0].(*tensor.Dense)
-	if !ok {
-		return nil, fmt.Errorf("reverseSequence: only dense tensors are supported")
+	input, err := denseValue(inputs[0])
+	if err != nil {
+		return nil, fmt.Errorf("reverseSequence: %w", err)
+	}
+	shape := input.Shape()
+	first, last := r.batchAxis, r.timeAxis
+	if first > last {
+		first, last = last, first
+	}
+	if first < 0 || first == last || last >= len(shape) {
+		return nil, fmt.Errorf("reverseSequence: batch axis %d and time axis %d do not fit shape %v", r.batchAxis, r.timeAxis, shape)
+	}
+	if len(r.seqLens) < shape[r.batchAxis] {
+		return nil, fmt.Errorf("reverseSequence: %d sequence lengths for a batch of %d", len(r.seqLens), shape[r.batchAxis])
 	}
 
-	inputShape := input.Shape()
-	result := input.Clone().(*tensor.Dense)
-
-	// For each batch, reverse the first seqLen elements along the time axis
-	batchSize := inputShape[r.batchAxis]
-	timeSize := inputShape[r.timeAxis]
-
-	for b := 0; b < batchSize; b++ {
-		seqLen := int(r.seqLens[b])
-		if seqLen > timeSize {
-			seqLen = timeSize
-		}
-
-		// Reverse the elements from 0 to seqLen-1 along the time axis for this batch
-		for t := 0; t < seqLen/2; t++ {
-			reverseT := seqLen - 1 - t
-
-			// Get indices for the two positions to swap
-			idx1 := make([]int, len(inputShape))
-			idx2 := make([]int, len(inputShape))
-
-			idx1[r.batchAxis] = b
-			idx1[r.timeAxis] = t
-			idx2[r.batchAxis] = b
-			idx2[r.timeAxis] = reverseT
-
-			// For other dimensions, iterate over all possible values
-			err := reverseSequenceSwap(result, inputShape, idx1, idx2, 0, r.batchAxis, r.timeAxis)
-			if err != nil {
-				return nil, err
+	// What comes after both axes moves together.
+	block := shape[last+1:].TotalSize()
+	from := make([]int, 0, shape[:last+1].TotalSize())
+	at := make([]int, last+1)
+	for i := 0; i < cap(from); i++ {
+		flatToCoordsInPlace(i, shape[:last+1], at)
+		move := 0
+		if t, n := at[r.timeAxis], int(r.seqLens[at[r.batchAxis]]); t < n {
+			if n > shape[r.timeAxis] {
+				n = shape[r.timeAxis]
 			}
+			move = n - 1 - 2*t // from t to n-1-t
 		}
+		if r.timeAxis == first {
+			move *= shape[first+1 : last+1].TotalSize()
+		}
+		from = append(from, i+move)
 	}
-
+	result := tensor.New(tensor.WithShape(shape.Clone()...), tensor.Of(input.Dtype()))
+	if !copyRuns(result.Data(), input.Data(), block, from) {
+		return nil, fmt.Errorf("reverseSequence: unsupported type %v", input.Dtype())
+	}
 	return result, nil
-}
-
-// reverseSequenceSwap recursively swaps elements along non-batch/time dimensions
-func reverseSequenceSwap(t *tensor.Dense, shape tensor.Shape, idx1, idx2 []int, dim, batchAxis, timeAxis int) error {
-	if dim >= len(shape) {
-		// Base case: perform the swap
-		val1, err := t.At(idx1...)
-		if err != nil {
-			return err
-		}
-		val2, err := t.At(idx2...)
-		if err != nil {
-			return err
-		}
-		if err := t.SetAt(val2, idx1...); err != nil {
-			return err
-		}
-		if err := t.SetAt(val1, idx2...); err != nil {
-			return err
-		}
-		return nil
-	}
-
-	// Skip batch and time axes (already handled in outer loop)
-	if dim == batchAxis || dim == timeAxis {
-		return reverseSequenceSwap(t, shape, idx1, idx2, dim+1, batchAxis, timeAxis)
-	}
-
-	// Iterate over this dimension
-	for i := 0; i < shape[dim]; i++ {
-		idx1[dim] = i
-		idx2[dim] = i
-		if err := reverseSequenceSwap(t, shape, idx1, idx2, dim+1, batchAxis, timeAxis); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func (r *reverseSequenceOp) ReturnsPtr() bool     { return false }
