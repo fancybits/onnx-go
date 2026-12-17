@@ -4,12 +4,13 @@
 #include <stdint.h>
 
 // For each of the panels, with M and N the size of a tile:
-//   acc[m][n] += sum over k of w[k][m] * x[k][n]
-// acc is (panels, M, N). w holds one panel every stride floats, each (k, M).
-// x is (k, N) and the same for all panels.
+//   out[m][n] = bias[m] + sum over k of w[k][m] * x[k][n]
+// The rows of out, panels * M of them, are row floats apart. Without a bias the
+// sums are added to what out holds. w has one panel every stride floats, each
+// (k, M). x is (k, N) and the same for all panels.
 #define KERNEL_ARGS                                                            \
-  float *acc, const float *w, int64_t stride, const float *x, int64_t k,       \
-      int64_t panels
+  float *out, int64_t row, const float *bias, const float *w, int64_t stride,  \
+      const float *x, int64_t k, int64_t panels
 
 typedef void (*kernel_fn)(KERNEL_ARGS);
 

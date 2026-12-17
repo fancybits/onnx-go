@@ -117,7 +117,7 @@ func testMatMul[T Float](t *testing.T, tl tile[T]) {
 			k += 500
 		}
 		w := random[T](r, k*n)
-		p := &MatMul[T]{w: pack(tl, w, n, 1, k, n)}
+		p := &MatMul[T]{w: pack(tl, w, n, 1, k, n, nil)}
 		for run := 0; run < 2; run++ {
 			a, out := random[T](r, m*k), random[T](r, m*n)
 			want := make([]float64, m*n)
@@ -158,7 +158,7 @@ func TestInfinity(t *testing.T) {
 			assert.Equal(t, []float32{1, inf, -2}, got[:3], "%s, %d outputs", tl.name, out)
 		}
 		got := make([]float32, 2)
-		(&MatMul[float32]{w: pack(tl, []float32{1}, 1, 1, 1, 1)}).Run(got, []float32{inf, 1})
+		(&MatMul[float32]{w: pack(tl, []float32{1}, 1, 1, 1, 1, nil)}).Run(got, []float32{inf, 1})
 		assert.Equal(t, []float32{inf, 1}, got, tl.name)
 	}
 }

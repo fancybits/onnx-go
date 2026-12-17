@@ -15,7 +15,7 @@ package kernel
 // #cgo nocallback kernel_run_binary
 // #include "kernel.h"
 // static void kernel_run(kernel_fn f, KERNEL_ARGS) {
-//   f(acc, w, stride, x, k, panels);
+//   f(out, row, bias, w, stride, x, k, panels);
 // }
 // static void kernel_run_erf(kernel_erf_fn f, float *out, const float *x, int64_t n) { f(out, x, n); }
 // static void kernel_run_binary(kernel_binary_fn f, float *out, const float *a, int64_t da, const float *b, int64_t db, int64_t n, int op) {
@@ -23,9 +23,14 @@ package kernel
 // }
 import "C"
 
-func simdTile(f C.kernel_fn) func(acc, w []float32, stride int, x []float32, k, panels int) {
-	return func(acc, w []float32, stride int, x []float32, k, panels int) {
-		C.kernel_run(f, (*C.float)(&acc[0]), (*C.float)(&w[0]), C.int64_t(stride), (*C.float)(&x[0]), C.int64_t(k), C.int64_t(panels))
+func simdTile(f C.kernel_fn, m, n int) func(out []float32, row int, bias, w []float32, stride int, x []float32, k, panels int) {
+	return func(out []float32, row int, bias, w []float32, stride int, x []float32, k, panels int) {
+		_, _, _ = out[(panels*m-1)*row+n-1], w[(panels-1)*stride+k*m-1], x[k*n-1]
+		var b *C.float
+		if bias != nil {
+			b = (*C.float)(&bias[:panels*m][0])
+		}
+		C.kernel_run(f, (*C.float)(&out[0]), C.int64_t(row), b, (*C.float)(&w[0]), C.int64_t(stride), (*C.float)(&x[0]), C.int64_t(k), C.int64_t(panels))
 	}
 }
 

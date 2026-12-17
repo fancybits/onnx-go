@@ -13,9 +13,15 @@
 #define ROWS8(F) ROWS6(F) F(6) F(7)
 
 #define TILE(ROWS, M, LANES)                                                   \
-  for (int64_t p = 0; p < panels; p++, acc += M * 2 * LANES) {                 \
+  for (int64_t p = 0; p < panels; p++, out += M * row) {                       \
     const float *wp = w + p * stride, *xp = x;                                 \
-    ROWS(LOAD)                                                                 \
+    ROWS(DECLARE)                                                              \
+    if (bias) {                                                                \
+      const float *b = bias + p * M;                                           \
+      ROWS(FILL)                                                               \
+    } else {                                                                   \
+      ROWS(LOAD)                                                               \
+    }                                                                          \
     for (int64_t i = 0; i < k; i++, wp += M, xp += 2 * LANES) {                \
       VEC x0 = LD(xp), x1 = LD(xp + LANES);                                    \
       ROWS(STEP)                                                               \
@@ -23,8 +29,10 @@
     ROWS(STORE)                                                                \
   }
 
-#define LOAD(m) VEC a##m = LD(acc + WIDTH * m), b##m = LD(acc + WIDTH * m + WIDTH / 2);
-#define STORE(m) ST(acc + WIDTH * m, a##m); ST(acc + WIDTH * m + WIDTH / 2, b##m);
+#define DECLARE(m) VEC a##m, b##m;
+#define FILL(m) a##m = b##m = DUP(b[m]);
+#define LOAD(m) a##m = LD(out + row * m); b##m = LD(out + row * m + WIDTH / 2);
+#define STORE(m) ST(out + row * m, a##m); ST(out + row * m + WIDTH / 2, b##m);
 #define STEP(m) { VEC s = DUP(wp[m]); a##m = MADD(a##m, x0, s); b##m = MADD(b##m, x1, s); }
 
 // ROW computes kernel_row with the vectors above, 16 elements at a time and then

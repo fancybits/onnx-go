@@ -19,9 +19,11 @@ type Float interface{ float32 | float64 }
 type tile[T Float] struct {
 	name string
 	m, n int
-	// run adds to acc, which is (panels, m, n), the products of k terms:
-	// acc[p][i][j] += w[p][t][i] * x[t][j]. The panels of w are stride apart.
-	run func(acc, w []T, stride int, x []T, k, panels int)
+	// run computes panels*m rows of n sums, row elements apart in out:
+	// out[p*m+i][j] = bias[p*m+i] + the sum over t of w[p][t][i] * x[t][j].
+	// The panels of w are stride apart. Without a bias the sums are added to
+	// what is in out.
+	run func(out []T, row int, bias, w []T, stride int, x []T, k, panels int)
 	// row adds to every element of y the sum of a[t]*x[i+t*step] over all t.
 	row func(y, x, a []T, step int)
 	// gather copies the n elements of src that start at each point of the grid
@@ -72,43 +74,43 @@ func gatherGo[T Float](dst, src []T, g grid, n int) {
 	}
 }
 
-func tileGo[T Float](acc, w []T, stride int, x []T, k, panels int) {
-	for p := 0; p < panels; p++ {
-		a, wp := acc[p*16:p*16+16], w[p*stride:][:4*k]
-		for row := 0; row < 4; row++ {
-			r := a[4*row : 4*row+4]
-			r0, r1, r2, r3 := r[0], r[1], r[2], r[3]
-			xp := x[:4*k]
-			for i := row; i < len(wp) && len(xp) >= 4; i += 4 {
-				s := wp[i]
-				r0 += s * xp[0]
-				r1 += s * xp[1]
-				r2 += s * xp[2]
-				r3 += s * xp[3]
-				xp = xp[4:]
-			}
-			r[0], r[1], r[2], r[3] = r0, r1, r2, r3
+func tileGo[T Float](out []T, row int, bias, w []T, stride int, x []T, k, panels int) {
+	for i := 0; i < panels*4; i++ {
+		r := out[i*row:][:4]
+		if bias != nil {
+			b := bias[i]
+			r[0], r[1], r[2], r[3] = b, b, b, b
 		}
+		r0, r1, r2, r3 := r[0], r[1], r[2], r[3]
+		wp, xp := w[i/4*stride:][:4*k], x[:4*k]
+		for t := i % 4; t < len(wp) && len(xp) >= 4; t += 4 {
+			s := wp[t]
+			r0 += s * xp[0]
+			r1 += s * xp[1]
+			r2 += s * xp[2]
+			r3 += s * xp[3]
+			xp = xp[4:]
+		}
+		r[0], r[1], r[2], r[3] = r0, r1, r2, r3
 	}
 }
 
-// Weights are the weights of a number of outputs, packed for a tile.
-type Weights[T Float] struct {
+// weights are the weights of a number of outputs, packed for a tile.
+type weights[T Float] struct {
 	tile       tile[T]
 	outputs, k int
 	panels     int
 	data       []T // (panels, k, m), the last panel filled up with zeros
+	bias       []T // (panels, m), filled up the same way
 }
 
-// Pack packs the weights of outputs sums over k terms. The weight of term t in
-// output o is w[o*outputStride+t*termStride].
-func Pack[T Float](w []T, outputs, outputStride, k, termStride int) *Weights[T] {
-	return pack(bestTile[T](), w, outputs, outputStride, k, termStride)
-}
-
-func pack[T Float](t tile[T], w []T, outputs, outputStride, k, termStride int) *Weights[T] {
-	p := &Weights[T]{tile: t, outputs: outputs, k: k, panels: (outputs + t.m - 1) / t.m}
-	p.data = make([]T, p.panels*k*t.m)
+// pack packs the weights of outputs sums over k terms. The weight of term t in
+// output o is w[o*outputStride+t*termStride]. Each sum starts from its bias, or
+// from 0 if there is none.
+func pack[T Float](t tile[T], w []T, outputs, outputStride, k, termStride int, bias []T) *weights[T] {
+	p := &weights[T]{tile: t, outputs: outputs, k: k, panels: (outputs + t.m - 1) / t.m}
+	p.data, p.bias = make([]T, p.panels*k*t.m), make([]T, p.panels*t.m)
+	copy(p.bias, bias)
 	for o := 0; o < outputs; o++ {
 		dst := p.data[o/t.m*k*t.m+o%t.m:]
 		for i := 0; i < k; i++ {
@@ -121,7 +123,7 @@ func pack[T Float](t tile[T], w []T, outputs, outputStride, k, termStride int) *
 // scratch holds the gathered inputs and the sums of a tile.
 type scratch[T Float] struct{ x, acc []T }
 
-func (s *scratch[T]) grow(w *Weights[T]) {
+func (s *scratch[T]) grow(w *weights[T]) {
 	if n := w.k * w.tile.n; cap(s.x) < n {
 		s.x = make([]T, n)
 	}
@@ -131,22 +133,20 @@ func (s *scratch[T]) grow(w *Weights[T]) {
 	s.x, s.acc = s.x[:w.k*w.tile.n], s.acc[:w.panels*w.tile.m*w.tile.n]
 }
 
-// sum computes every output for the n inputs gathered in s.x, into s.acc: the
-// sums of output o start at o*n. They start from bias, or from 0 without one.
-func (w *Weights[T]) sum(s *scratch[T], bias []T) {
-	n := w.tile.n
-	for o := 0; o < len(s.acc)/n; o++ {
-		var b T
-		if o < len(bias) {
-			b = bias[o]
-		}
-		row := s.acc[o*n : o*n+n]
-		if n == 8 {
-			*(*[8]T)(row) = [8]T{b, b, b, b, b, b, b, b}
-			continue
-		}
-		for i := range row {
-			row[i] = b
+// sum computes the outputs of the panels from first up to last, for the n inputs
+// gathered in x. The sums of each output are next to each other and those of the
+// next one row elements further in out.
+func (w *weights[T]) sum(out []T, row int, x []T, first, last int) {
+	m, n := w.tile.m, w.tile.n
+	if first == last {
+		return
+	}
+	bias := w.bias[first*m : last*m]
+	if w.k == 0 {
+		for o, b := range bias {
+			for i := 0; i < n; i++ {
+				out[o*row+i] = b
+			}
 		}
 	}
 	for k0 := 0; k0 < w.k; k0 += blockTerms {
@@ -154,19 +154,20 @@ func (w *Weights[T]) sum(s *scratch[T], bias []T) {
 		if k > blockTerms {
 			k = blockTerms
 		}
-		w.tile.run(s.acc, w.data[k0*w.tile.m:], w.k*w.tile.m, s.x[k0*n:], k, w.panels)
+		w.tile.run(out, row, bias, w.data[(first*w.k+k0)*m:], w.k*m, x[k0*n:], k, last-first)
+		bias = nil
 	}
 }
 
 // MatMul multiplies matrices with a right operand that stays the same.
 type MatMul[T Float] struct {
-	w *Weights[T]
+	w *weights[T]
 	s scratch[T]
 }
 
 // NewMatMul prepares products with w, which is (k, n).
 func NewMatMul[T Float](w []T, k, n int) *MatMul[T] {
-	return &MatMul[T]{w: Pack(w, n, 1, k, n)}
+	return &MatMul[T]{w: pack(bestTile[T](), w, n, 1, k, n, nil)}
 }
 
 // Run sets out, which is (m, n), to the product of a, which is (m, k), and the
@@ -193,7 +194,7 @@ func (m *MatMul[T]) Run(out, a []T) {
 				m.s.x[t*n+i] = v
 			}
 		}
-		m.w.sum(&m.s, nil)
+		m.w.sum(m.s.acc, n, m.s.x, 0, m.w.panels)
 		for i := 0; i < rows; i++ {
 			dst := out[(r0+i)*cols : (r0+i+1)*cols]
 			for c := range dst {

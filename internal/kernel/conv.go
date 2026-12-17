@@ -18,7 +18,7 @@ type Conv[T Float] struct {
 	Shape
 	tile         tile[T]
 	filter, bias []T
-	groups       []*Weights[T] // nil if the convolution is depthwise
+	groups       []*weights[T] // nil if the convolution is depthwise
 	s            scratch[T]
 }
 
@@ -37,7 +37,11 @@ func newConv[T Float](t tile[T], s Shape, filter, bias []T) *Conv[T] {
 	}
 	out, k := s.Out/s.Group, s.C/s.Group*s.KH*s.KW
 	for g := 0; g < s.Group; g++ {
-		c.groups = append(c.groups, pack(t, filter[g*out*k:], out, k, k, 1))
+		var b []T
+		if bias != nil {
+			b = bias[g*out : (g+1)*out]
+		}
+		c.groups = append(c.groups, pack(t, filter[g*out*k:], out, k, k, 1, b))
 	}
 	return c
 }
@@ -50,26 +54,22 @@ func (c *Conv[T]) Run(out, x []T) {
 	in, res := c.C/c.Group*c.H*c.W, c.Out/c.Group*c.OH*c.OW
 	for i := 0; i < c.N*c.Group; i++ {
 		g := i % c.Group
-		var bias []T
+		if c.groups != nil {
+			c.dense(c.groups[g], out[i*res:(i+1)*res], x[i*in:(i+1)*in])
+			continue
+		}
+		var bias T
 		if c.bias != nil {
-			bias = c.bias[g*c.Out/c.Group:][:c.Out/c.Group]
+			bias = c.bias[g]
 		}
-		if c.groups == nil {
-			c.single(out[i*res:(i+1)*res], x[i*in:(i+1)*in], c.filter[g*len(c.filter)/c.Group:], bias)
-		} else {
-			c.dense(c.groups[g], out[i*res:(i+1)*res], x[i*in:(i+1)*in], bias)
-		}
+		c.single(out[i*res:(i+1)*res], x[i*in:(i+1)*in], c.filter[g*len(c.filter)/c.Group:], bias)
 	}
 }
 
 // single computes one output channel.
-func (c *Conv[T]) single(out, x, filter, bias []T) {
-	var b T
-	if bias != nil {
-		b = bias[0]
-	}
+func (c *Conv[T]) single(out, x, filter []T, bias T) {
 	for i := range out {
-		out[i] = b
+		out[i] = bias
 	}
 	// The part of a row of x that the filter passes over, padding included.
 	// With a stride only the elements that are needed, one run per column of
@@ -119,24 +119,22 @@ func pick[T Float](dst, src []T, start, stride int) {
 }
 
 // dense computes the output channels of w, each from all input channels in x.
-func (c *Conv[T]) dense(w *Weights[T], out, x, bias []T) {
+func (c *Conv[T]) dense(w *weights[T], out, x []T) {
 	c.s.grow(w)
-	n := w.tile.n
+	n, plane := w.tile.n, c.OH*c.OW
 	for oy := 0; oy < c.OH; oy++ {
 		for ox := 0; ox < c.OW; ox += n {
 			c.gather(x, oy, ox, n)
-			w.sum(&c.s, bias)
-			cols := c.OW - ox
-			if cols > n {
+			at, cols, direct := oy*c.OW+ox, c.OW-ox, 0
+			if cols >= n {
 				cols = n
+				// The panels that are full go right where they belong.
+				direct = w.outputs / w.tile.m
+				w.sum(out[at:], plane, c.s.x, 0, direct)
 			}
-			for o := 0; o < w.outputs; o++ {
-				to, sums := out[(o*c.OH+oy)*c.OW+ox:][:cols], c.s.acc[o*n:]
-				if cols == 8 { // much faster than copy
-					*(*[8]T)(to) = *(*[8]T)(sums)
-				} else {
-					copy(to, sums)
-				}
+			w.sum(c.s.acc, n, c.s.x, direct, w.panels)
+			for o := direct * w.tile.m; o < w.outputs; o++ {
+				copy(out[o*plane+at:][:cols], c.s.acc[(o-direct*w.tile.m)*n:])
 			}
 		}
 	}
