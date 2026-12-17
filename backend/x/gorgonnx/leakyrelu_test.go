@@ -21,9 +21,7 @@ func TestLeakyRELU_float32(t *testing.T) {
 
 	g := gorgonia.NewGraph()
 	xN := gorgonia.NodeFromAny(g, xT, gorgonia.WithName("x"))
-	leakyrelu := &reluOp{
-		alpha: 0.1,
-	}
+	leakyrelu := newReluOp(0.1)
 
 	output, err := gorgonia.ApplyOp(leakyrelu, xN)
 	if err != nil {
@@ -59,9 +57,7 @@ func TestLeakyRELU_float64(t *testing.T) {
 
 	g := gorgonia.NewGraph()
 	xN := gorgonia.NodeFromAny(g, xT, gorgonia.WithName("x"))
-	leakyrelu := &reluOp{
-		alpha: 0.1,
-	}
+	leakyrelu := newReluOp(0.1)
 
 	output, err := gorgonia.ApplyOp(leakyrelu, xN)
 	if err != nil {
@@ -92,9 +88,7 @@ func TestLeakyRELU_int(t *testing.T) {
 
 	g := gorgonia.NewGraph()
 	xN := gorgonia.NodeFromAny(g, xT, gorgonia.WithName("x"))
-	leakyrelu := &reluOp{
-		alpha: 0.1,
-	}
+	leakyrelu := newReluOp(0.1)
 
 	_, err := gorgonia.ApplyOp(leakyrelu, xN)
 	if err != nil {

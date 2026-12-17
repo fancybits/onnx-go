@@ -2,9 +2,7 @@ package gorgonnx
 
 import (
 	"fmt"
-	"hash"
 
-	"github.com/chewxy/hm"
 	"github.com/owulveryck/onnx-go"
 	"gorgonia.org/gorgonia"
 	"gorgonia.org/tensor"
@@ -18,65 +16,27 @@ func init() {
 	register("LeakyRelu", func() operator { return &leakyRelu{} })
 }
 
-// reluOp scales negative elements by alpha. gorgonia.Rectify multiplies by a
+// newReluOp scales negative elements by alpha. gorgonia.Rectify multiplies by a
 // mask of zeros and ones instead, which turns -Inf into NaN.
-type reluOp struct {
-	pureOp
-	alpha float32
-}
-
-func (r *reluOp) Arity() int { return 1 }
-
-func (r *reluOp) Type() hm.Type {
-	a := hm.TypeVariable('a')
-	return hm.NewFnType(a, a)
-}
-
-func (r *reluOp) InferShape(inputs ...gorgonia.DimSizer) (tensor.Shape, error) {
-	if inputs[0] == nil {
-		return nil, fmt.Errorf("relu: infershape failed, nil shape")
+func newReluOp(alpha float32) *elementwiseOp {
+	return &elementwiseOp{
+		name: fmt.Sprintf("Relu(%v)", alpha),
+		fill: func(out, x *tensor.Dense) error {
+			switch x.Dtype() {
+			case tensor.Float32:
+				leak(out.Float32s(), x.Float32s(), alpha)
+			case tensor.Float64:
+				leak(out.Float64s(), x.Float64s(), float64(alpha))
+			case tensor.Int32:
+				leak(out.Int32s(), x.Int32s(), int32(alpha))
+			case tensor.Int64:
+				leak(out.Int64s(), x.Int64s(), int64(alpha))
+			default:
+				return fmt.Errorf("unsupported type %v", x.Dtype())
+			}
+			return nil
+		},
 	}
-	return inputs[0].(tensor.Shape).Clone(), nil
-}
-
-func (r *reluOp) Do(inputs ...gorgonia.Value) (gorgonia.Value, error) {
-	x, err := denseValue(inputs[0])
-	if err != nil {
-		return nil, fmt.Errorf("relu: %w", err)
-	}
-	return r.fill(tensor.New(tensor.WithShape(x.Shape().Clone()...), tensor.Of(x.Dtype())), x)
-}
-
-// UsePreallocDo lets the VM reuse the memory of the previous run.
-func (r *reluOp) UsePreallocDo(prealloc gorgonia.Value, inputs ...gorgonia.Value) (gorgonia.Value, error) {
-	out, ok := prealloc.(*tensor.Dense)
-	if !ok || out.RequiresIterator() {
-		return r.Do(inputs...)
-	}
-	x, err := denseValue(inputs[0])
-	if err != nil {
-		return nil, fmt.Errorf("relu: %w", err)
-	}
-	if out.Dtype() != x.Dtype() || !sameDims(out.Shape(), x.Shape()) {
-		return r.Do(x)
-	}
-	return r.fill(out, x)
-}
-
-func (r *reluOp) fill(out, x *tensor.Dense) (gorgonia.Value, error) {
-	switch x.Dtype() {
-	case tensor.Float32:
-		leak(out.Float32s(), x.Float32s(), r.alpha)
-	case tensor.Float64:
-		leak(out.Float64s(), x.Float64s(), float64(r.alpha))
-	case tensor.Int32:
-		leak(out.Int32s(), x.Int32s(), int32(r.alpha))
-	case tensor.Int64:
-		leak(out.Int64s(), x.Int64s(), int64(r.alpha))
-	default:
-		return nil, fmt.Errorf("relu: unsupported type %v", x.Dtype())
-	}
-	return out, nil
 }
 
 func leak[T float32 | float64 | int32 | int64](dst, src []T, alpha T) {
@@ -98,10 +58,6 @@ func leak[T float32 | float64 | int32 | int64](dst, src []T, alpha T) {
 		dst[i] = v
 	}
 }
-
-func (r *reluOp) String() string        { return fmt.Sprintf("Relu(%v)", r.alpha) }
-func (r *reluOp) WriteHash(h hash.Hash) { writeString(h, r) }
-func (r *reluOp) Hashcode() uint32      { return hashString(r) }
 
 type relu struct{}
 
@@ -135,6 +91,6 @@ func applyRelu(g *Graph, n *Node, alpha float32) error {
 		return err
 	}
 	var err error
-	n.gorgoniaNode, err = gorgonia.ApplyOp(&reluOp{alpha: alpha}, children[0].gorgoniaNode)
+	n.gorgoniaNode, err = gorgonia.ApplyOp(newReluOp(alpha), children[0].gorgoniaNode)
 	return err
 }
