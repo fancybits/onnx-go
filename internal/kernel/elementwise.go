@@ -56,23 +56,36 @@ const (
 	Div Binary = '/'
 )
 
-func binaryGo[T Float](op Binary, out, a []T, da int, b []T, db int) {
-	switch op {
-	case Add:
-		for i := range out {
-			out[i] = a[i*da] + b[i*db]
+// operand is an operand of a Binary: element i of row r is x[r*row+i*step]. step
+// is 0 or 1.
+type operand[T Float] struct {
+	x         []T
+	step, row int
+}
+
+func binaryGo[T Float](op Binary, out []T, n int, a, b operand[T]) {
+	for ; len(out) > 0; out = out[n:] {
+		to, x, dx, y, dy := out[:n], a.x, a.step, b.x, b.step
+		switch op {
+		case Add:
+			for i := range to {
+				to[i] = x[i*dx] + y[i*dy]
+			}
+		case Sub:
+			for i := range to {
+				to[i] = x[i*dx] - y[i*dy]
+			}
+		case Mul:
+			for i := range to {
+				to[i] = x[i*dx] * y[i*dy]
+			}
+		case Div:
+			for i := range to {
+				to[i] = x[i*dx] / y[i*dy]
+			}
 		}
-	case Sub:
-		for i := range out {
-			out[i] = a[i*da] - b[i*db]
-		}
-	case Mul:
-		for i := range out {
-			out[i] = a[i*da] * b[i*db]
-		}
-	case Div:
-		for i := range out {
-			out[i] = a[i*da] / b[i*db]
+		if len(out) > n {
+			a.x, b.x = a.x[a.row:], b.x[b.row:]
 		}
 	}
 }
@@ -132,19 +145,27 @@ func broadcastRange[T Float](t tile[T], op Binary, out, a, b []T, dims []dim, fr
 		atA, atB = atA+at[i]*d.da, atB+at[i]*d.db
 	}
 	for skip := from % inner.n; from < to; skip = 0 {
-		n := inner.n - skip
+		n, rows := inner.n-skip, 1
 		if n > to-from {
 			n = to - from
 		}
-		t.binary(op, out[from:from+n], a[atA+skip*inner.da:], inner.da, b[atB+skip*inner.db:], inner.db)
-		from += n
+		x, y := operand[T]{x: a[atA+skip*inner.da:], step: inner.da}, operand[T]{x: b[atB+skip*inner.db:], step: inner.db}
+		if n == inner.n && len(outer) > 0 {
+			// As many whole rows as there are, because each call has a cost.
+			if rows = outer[0].n - at[0]; rows > (to-from)/n {
+				rows = (to - from) / n
+			}
+			x.row, y.row = outer[0].da, outer[0].db
+		}
+		t.binary(op, out[from:from+rows*n], n, x, y)
+		from += rows * n
 		for i, d := range outer {
-			at[i]++
-			atA, atB = atA+d.da, atB+d.db
+			at[i] += rows
+			atA, atB = atA+rows*d.da, atB+rows*d.db
 			if at[i] < d.n {
 				break
 			}
-			at[i] = 0
+			at[i], rows = 0, 1
 			atA, atB = atA-d.n*d.da, atB-d.n*d.db
 		}
 	}

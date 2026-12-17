@@ -148,17 +148,15 @@
     for (int64_t i = 0; i < n; i++) to[i] = s;                                 \
   }
 
-#define BINARY_ARGS                                                            \
-  float *out, const float *a, int64_t da, const float *b, int64_t db,          \
-      int64_t n, int op
-
 #define BINARY                                                                 \
-  float *restrict to = out;                                                    \
-  switch (op) {                                                                \
-  case '+': BINARY_LOOPS(+) break;                                             \
-  case '-': BINARY_LOOPS(-) break;                                             \
-  case '*': BINARY_LOOPS(*) break;                                             \
-  case '/': BINARY_LOOPS(/) break;                                             \
+  for (; rows > 0; rows--, out += n, a += rowa, b += rowb) {                   \
+    float *restrict to = out;                                                  \
+    switch (op) {                                                              \
+    case '+': BINARY_LOOPS(+) break;                                           \
+    case '-': BINARY_LOOPS(-) break;                                           \
+    case '*': BINARY_LOOPS(*) break;                                           \
+    case '/': BINARY_LOOPS(/) break;                                           \
+    }                                                                          \
   }
 
 void kernel_binary(BINARY_ARGS) { BINARY }

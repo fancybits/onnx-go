@@ -37,8 +37,8 @@ type tile[T Float] struct {
 	gelu func(out, x []T)
 	// relu sets out to 0 where x is less than that and to x elsewhere.
 	relu func(out, x []T)
-	// binary sets out[i] to a[i*da] op b[i*db]. da and db are 0 or 1.
-	binary func(op Binary, out, a []T, da int, b []T, db int)
+	// binary sets the rows of out, n elements each, to a op b.
+	binary func(op Binary, out []T, n int, a, b operand[T])
 }
 
 // grid is where the elements of a filter fall on its input: kw columns dx apart

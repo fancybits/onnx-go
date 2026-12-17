@@ -8,8 +8,8 @@ package kernel
 //   f(out, row, bias, w, stride, x, k, panels);
 // }
 // static void kernel_run_erf(kernel_erf_fn f, float *out, const float *x, int64_t n) { f(out, x, n); }
-// static void kernel_run_binary(kernel_binary_fn f, float *out, const float *a, int64_t da, const float *b, int64_t db, int64_t n, int op) {
-//   f(out, a, da, b, db, n, op);
+// static void kernel_run_binary(kernel_binary_fn f, BINARY_ARGS) {
+//   f(out, n, a, da, rowa, b, db, rowb, rows, op);
 // }
 import "C"
 
@@ -46,14 +46,15 @@ func simdErf(f C.kernel_erf_fn) func(out, x []float32) {
 	}
 }
 
-func simdBinary(f C.kernel_binary_fn) func(op Binary, out, a []float32, da int, b []float32, db int) {
-	return func(op Binary, out, a []float32, da int, b []float32, db int) {
-		n := len(out)
-		if n < 16 { // the call would take longer
-			binaryGo(op, out, a, da, b, db)
+func simdBinary(f C.kernel_binary_fn) func(op Binary, out []float32, n int, a, b operand[float32]) {
+	return func(op Binary, out []float32, n int, a, b operand[float32]) {
+		if len(out) < 16 { // the call would take longer
+			binaryGo(op, out, n, a, b)
 			return
 		}
-		_, _ = a[(n-1)*da], b[(n-1)*db]
-		C.kernel_run_binary(f, (*C.float)(&out[0]), (*C.float)(&a[0]), C.int64_t(da), (*C.float)(&b[0]), C.int64_t(db), C.int64_t(n), C.int(op))
+		rows := len(out) / n
+		_, _ = a.x[(rows-1)*a.row+(n-1)*a.step], b.x[(rows-1)*b.row+(n-1)*b.step]
+		C.kernel_run_binary(f, (*C.float)(&out[0]), C.int64_t(n), (*C.float)(&a.x[0]), C.int64_t(a.step), C.int64_t(a.row),
+			(*C.float)(&b.x[0]), C.int64_t(b.step), C.int64_t(b.row), C.int64_t(rows), C.int(op))
 	}
 }
