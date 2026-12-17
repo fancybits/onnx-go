@@ -25,7 +25,7 @@ type Conv[T Float] struct {
 // NewConv prepares a convolution. bias has an element per output channel, or is
 // nil.
 func NewConv[T Float](s Shape, filter, bias []T) *Conv[T] {
-	return newConv(bestTile[T](), s, filter, bias)
+	return newConv(tileFor[T](s.Out/s.Group, s.C/s.Group*s.KH*s.KW), s, filter, bias)
 }
 
 func newConv[T Float](t tile[T], s Shape, filter, bias []T) *Conv[T] {

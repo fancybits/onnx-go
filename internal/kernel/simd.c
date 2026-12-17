@@ -213,6 +213,10 @@ void kernel_row(float *y, const float *x, const float *a, int64_t step,
 
 #include <immintrin.h>
 
+#define LOAD_TURNED(m) a##m = LD(to + row * m); b##m = LD(to + row * (4 + m));
+#define STORE_TURNED(m) ST(to + row * m, a##m); ST(to + row * (4 + m), b##m);
+#define STEP_TURNED(n) { const __m128 s = _mm_load_ps(xp + 4 * n); a##n = MADD(a##n, w0, s); b##n = MADD(b##n, w1, s); }
+
 // SSE2 is part of amd64, so this one runs everywhere.
 #define VECTORS 2
 #define EACH(F) F(0) F(1)
@@ -243,6 +247,47 @@ void kernel_gelu(float *out, const float *x, int64_t n) { MAP(4, GELU) }
 
 void kernel_sse2_4x8(KERNEL_ARGS) {
   TILE(ROWS4, 4, 4)
+}
+
+// SSE2 can only multiply by one number after copying it to all elements of a
+// vector. On small CPUs that competes with the multiplications. So this one copies
+// the inputs, once for all panels, and each vector has the sums of four outputs.
+#define SPREAD_TERMS 128 // 8 KiB, so that a panel of weights fits in L1 as well
+
+void kernel_sse2_8x4(KERNEL_ARGS) {
+  float spread[SPREAD_TERMS * 16] __attribute__((aligned(16)));
+  for (int64_t k0 = 0; k0 < k; k0 += SPREAD_TERMS, bias = NULL) {
+    const int64_t terms = k - k0 < SPREAD_TERMS ? k - k0 : SPREAD_TERMS;
+    for (int64_t i = 0; i < terms; i++) {
+      const __m128 v = _mm_loadu_ps(x + (k0 + i) * 4);
+      _mm_store_ps(spread + i * 16, _mm_shuffle_ps(v, v, 0x00));
+      _mm_store_ps(spread + i * 16 + 4, _mm_shuffle_ps(v, v, 0x55));
+      _mm_store_ps(spread + i * 16 + 8, _mm_shuffle_ps(v, v, 0xaa));
+      _mm_store_ps(spread + i * 16 + 12, _mm_shuffle_ps(v, v, 0xff));
+    }
+    for (int64_t p = 0; p < panels; p++) {
+      const float *wp = w + p * stride + k0 * 8, *xp = spread;
+      float *to = out + p * 8 * row;
+      ROWS4(DECLARE)
+      if (bias) {
+        a0 = a1 = a2 = a3 = _mm_loadu_ps(bias + p * 8);
+        b0 = b1 = b2 = b3 = _mm_loadu_ps(bias + p * 8 + 4);
+      } else {
+        ROWS4(LOAD_TURNED)
+        _MM_TRANSPOSE4_PS(a0, a1, a2, a3);
+        _MM_TRANSPOSE4_PS(b0, b1, b2, b3);
+      }
+      for (int64_t i = 0; i < terms; i++, wp += 8, xp += 16) {
+        // The weights of all panels together are too much for the L1 cache.
+        _mm_prefetch((const char *)(wp + 64), _MM_HINT_T0);
+        const __m128 w0 = _mm_loadu_ps(wp), w1 = _mm_loadu_ps(wp + 4);
+        ROWS4(STEP_TURNED)
+      }
+      _MM_TRANSPOSE4_PS(a0, a1, a2, a3);
+      _MM_TRANSPOSE4_PS(b0, b1, b2, b3);
+      ROWS4(STORE_TURNED)
+    }
+  }
 }
 
 #define MADD1(a, x, s) ((a) + (x) * (s))
@@ -336,7 +381,9 @@ kernel_binary_fn kernel_avx2_binary(void) { return NULL; }
 void kernel_gather(float *dst, const float *src, int64_t planes, int64_t plane,
                    int64_t kh, int64_t dy, int64_t kw, int64_t dx, int64_t n) {
   // With a constant size memcpy is a load and a store.
-  if (n == 8) {
+  if (n == 4) {
+    GATHER(4)
+  } else if (n == 8) {
     GATHER(8)
   } else if (n == 16) {
     GATHER(16)
