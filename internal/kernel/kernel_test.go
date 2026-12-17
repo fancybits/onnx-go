@@ -103,8 +103,13 @@ func testConv[T Float](t *testing.T, tl tile[T]) {
 		for run := 0; run < 2; run++ { // whatever the first leaves behind must not matter
 			x := random[T](r, s.N*s.C*s.H*s.W)
 			out := random[T](r, s.N*s.Out*s.OH*s.OW)
-			c.Run(out, x)
+			c.run(1, out, x)
 			assertClose(t, reference(s, filter, bias, x), out, len(filter)/s.Out)
+			for _, threads := range []int{2, 3, 8} {
+				again := random[T](r, len(out))
+				c.run(threads, again, x)
+				require.Equal(t, out, again, "%d threads, %+v", threads, s)
+			}
 		}
 	}
 }
@@ -126,8 +131,11 @@ func testMatMul[T Float](t *testing.T, tl tile[T]) {
 					want[i] += float64(a[i/n*k+t]) * float64(w[t*n+i%n])
 				}
 			}
-			p.Run(out, a)
+			p.run(1, out, a)
 			assertClose(t, want, out, k)
+			again := random[T](r, len(out))
+			p.run(1+i%8, again, a)
+			require.Equal(t, out, again, "%d threads", 1+i%8)
 		}
 	}
 }
@@ -154,19 +162,19 @@ func TestInfinity(t *testing.T) {
 		for _, out := range []int{1, 3} {
 			s := Shape{N: 1, C: 1, H: 1, W: 3, Out: out, KH: 1, KW: 1, OH: 1, OW: 3, Group: 1, StrideH: 1, StrideW: 1, DilationH: 1, DilationW: 1}
 			got := make([]float32, 3*out)
-			newConv(tl, s, []float32{1, 1, 1}[:out], nil).Run(got, []float32{1, inf, -2})
+			newConv(tl, s, []float32{1, 1, 1}[:out], nil).Run(1, got, []float32{1, inf, -2})
 			assert.Equal(t, []float32{1, inf, -2}, got[:3], "%s, %d outputs", tl.name, out)
 		}
 		got := make([]float32, 2)
-		(&MatMul[float32]{w: pack(tl, []float32{1}, 1, 1, 1, 1, nil)}).Run(got, []float32{inf, 1})
+		(&MatMul[float32]{w: pack(tl, []float32{1}, 1, 1, 1, 1, nil)}).Run(1, got, []float32{inf, 1})
 		assert.Equal(t, []float32{inf, 1}, got, tl.name)
 	}
 }
 
 func TestEmpty(t *testing.T) {
-	NewMatMul([]float32{1, 2}, 1, 2).Run(nil, nil)
+	NewMatMul([]float32{1, 2}, 1, 2).Run(4, nil, nil)
 	out := []float32{7}
-	NewMatMul([]float32{}, 0, 1).Run(out, nil)
+	NewMatMul([]float32{}, 0, 1).Run(4, out, nil)
 	assert.Equal(t, []float32{0}, out)
 }
 
@@ -185,7 +193,7 @@ func BenchmarkConv(b *testing.B) {
 			c := newConv(tl, s, filter, nil)
 			b.Run(fmt.Sprintf("%dx%dx%dx%d_%dx%d_%d/%s", s.N, s.C, s.H, s.W, s.KH, s.KW, s.Out, tl.name), func(b *testing.B) {
 				for i := 0; i < b.N; i++ {
-					c.Run(out, x)
+					c.run(1, out, x)
 				}
 				b.ReportMetric(float64(b.N)*float64(len(out))*float64(len(filter)/s.Out)/b.Elapsed().Seconds()/1e9, "GMAC/s")
 			})

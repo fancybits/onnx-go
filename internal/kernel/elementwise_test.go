@@ -77,7 +77,7 @@ func testBroadcast[T Float](t *testing.T, tl tile[T]) {
 		}
 		a, b, out := random[T](r, sizeA), random[T](r, sizeB), make([]T, size)
 		op := []Binary{Add, Sub, Mul, Div}[i%4]
-		broadcast(tl, op, out, a, b, shape, shapeA, shapeB)
+		broadcast(tl, 1+i%5, op, out, a, b, shape, shapeA, shapeB)
 		for j, got := range out {
 			atA, atB, stepA, stepB, rest := 0, 0, 1, 1, j
 			for d := rank - 1; d >= 0; d-- {
@@ -102,7 +102,7 @@ func TestBroadcast(t *testing.T) {
 		testBroadcast(t, tl)
 	}
 	testBroadcast(t, tile64)
-	Broadcast(Add, nil, nil, []float32{1}, []int{0, 2}, []int{0, 2}, []int{1, 1})
+	Broadcast(4, Add, nil, nil, []float32{1}, []int{0, 2}, []int{0, 2}, []int{1, 1})
 }
 
 func BenchmarkErf(b *testing.B) {
