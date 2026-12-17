@@ -30,86 +30,47 @@ func gatherOutputShape(dataShape, indicesShape tensor.Shape, axis int) tensor.Sh
 	return outputShape
 }
 
-// doGather performs the gather operation on tensors
+// doGather picks the blocks of data that indices name along axis.
+// Everything after axis is contiguous, so each block is one copy.
 func doGather(data *tensor.Dense, indices []int64, indicesShape tensor.Shape, axis int) (*tensor.Dense, error) {
+	data, err := denseValue(data)
+	if err != nil {
+		return nil, fmt.Errorf("gather: %w", err)
+	}
+	shape := data.Shape()
 	if axis < 0 {
-		axis = len(data.Shape()) + axis
+		axis += len(shape)
+	}
+	if axis < 0 || axis >= len(shape) {
+		return nil, fmt.Errorf("gather: axis out of range for %d dimensions", len(shape))
+	}
+	outer, size, block := 1, shape[axis], 1
+	for _, d := range shape[:axis] {
+		outer *= d
+	}
+	for _, d := range shape[axis+1:] {
+		block *= d
+	}
+	from := make([]int, 0, outer*len(indices))
+	for o := 0; o < outer; o++ {
+		for _, index := range indices {
+			if index < -int64(size) || index >= int64(size) {
+				return nil, fmt.Errorf("gather: index %d out of range for axis %d of shape %v", index, axis, shape)
+			}
+			if index < 0 {
+				index += int64(size)
+			}
+			from = append(from, o*size+int(index))
+		}
 	}
 
-	outputShape := gatherOutputShape(data.Shape(), indicesShape, axis)
-	result := tensor.New(tensor.WithShape(outputShape...), tensor.Of(data.Dtype()))
-
-	// Use typed gather to avoid interface{} boxing allocations
-	switch src := data.Data().(type) {
-	case []float32:
-		doGatherTyped(src, result.Float32s(), data, result, indices, indicesShape, axis)
-	case []float64:
-		doGatherTyped(src, result.Float64s(), data, result, indices, indicesShape, axis)
-	case []int32:
-		doGatherTyped(src, result.Int32s(), data, result, indices, indicesShape, axis)
-	case []int64:
-		doGatherTyped(src, result.Int64s(), data, result, indices, indicesShape, axis)
-	default:
-		return doGatherGeneric(data, result, indices, indicesShape, axis)
+	result := tensor.New(tensor.WithShape(gatherOutputShape(shape, indicesShape, axis)...), tensor.Of(data.Dtype()))
+	dst, err := elements(result)
+	if err != nil {
+		return nil, fmt.Errorf("gather: %w", err)
 	}
-	return result, nil
-}
-
-// doGatherTyped performs gather with direct slice access to avoid boxing
-func doGatherTyped[T any](srcData, dstData []T, data, result *tensor.Dense, indices []int64, indicesShape tensor.Shape, axis int) {
-	srcShape := data.Shape()
-	dstShape := result.Shape()
-	srcStrides := data.Strides()
-	dstStrides := result.Strides()
-	numIndicesDims := len(indicesShape)
-
-	dstCoords := make([]int, len(dstShape))
-	srcCoords := make([]int, len(srcShape))
-
-	for dstIdx := 0; dstIdx < dstShape.TotalSize(); dstIdx++ {
-		flatToCoordsInPlace(dstIdx, dstShape, dstCoords)
-		copy(srcCoords[:axis], dstCoords[:axis])
-
-		idxFlat := coordsToFlat(dstCoords[axis:axis+numIndicesDims], indicesShape)
-		srcIdx := int(indices[idxFlat])
-		if srcIdx < 0 {
-			srcIdx = srcShape[axis] + srcIdx
-		}
-		srcCoords[axis] = srcIdx
-		copy(srcCoords[axis+1:], dstCoords[axis+numIndicesDims:])
-
-		dstData[coordsToFlatWithStrides(dstCoords, dstStrides)] = srcData[coordsToFlatWithStrides(srcCoords, srcStrides)]
-	}
-}
-
-// doGatherGeneric is the fallback using interface{} (slower due to boxing)
-func doGatherGeneric(data, result *tensor.Dense, indices []int64, indicesShape tensor.Shape, axis int) (*tensor.Dense, error) {
-	srcShape := data.Shape()
-	dstShape := result.Shape()
-	numIndicesDims := len(indicesShape)
-
-	dstCoords := make([]int, len(dstShape))
-	srcCoords := make([]int, len(srcShape))
-
-	for dstIdx := 0; dstIdx < dstShape.TotalSize(); dstIdx++ {
-		flatToCoordsInPlace(dstIdx, dstShape, dstCoords)
-		copy(srcCoords[:axis], dstCoords[:axis])
-
-		idxFlat := coordsToFlat(dstCoords[axis:axis+numIndicesDims], indicesShape)
-		srcIdx := int(indices[idxFlat])
-		if srcIdx < 0 {
-			srcIdx = srcShape[axis] + srcIdx
-		}
-		srcCoords[axis] = srcIdx
-		copy(srcCoords[axis+1:], dstCoords[axis+numIndicesDims:])
-
-		val, err := data.At(srcCoords...)
-		if err != nil {
-			return nil, err
-		}
-		if err := result.SetAt(val, dstCoords...); err != nil {
-			return nil, err
-		}
+	if !copyRuns(dst, data.Data(), block, from) {
+		return nil, fmt.Errorf("gather: unsupported type %v", data.Dtype())
 	}
 	return result, nil
 }
@@ -117,7 +78,7 @@ func doGatherGeneric(data, result *tensor.Dense, indices []int64, indicesShape t
 // gatherOp implements gather for gorgonia's expression graph
 type gatherOp struct {
 	axis         int
-	indices      []int64      // nil if indices come from second input at runtime
+	indices      []int64 // nil if indices come from second input at runtime
 	indicesShape tensor.Shape
 }
 

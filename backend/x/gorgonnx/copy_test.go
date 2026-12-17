@@ -1,0 +1,199 @@
+package gorgonnx
+
+import (
+	"fmt"
+	"math"
+	"math/rand"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	"gorgonia.org/gorgonia"
+	"gorgonia.org/tensor"
+)
+
+// The operators that only move or convert elements are compared, bit for bit, with
+// the code they replaced, which went element by element.
+
+var copiedTypes = []tensor.Dtype{
+	tensor.Float32, tensor.Float64, tensor.Int, tensor.Int8, tensor.Int16, tensor.Int32, tensor.Int64,
+	tensor.Uint8, tensor.Uint16, tensor.Uint32, tensor.Uint64, tensor.Bool, tensor.String,
+}
+
+var oddFloats = []float64{0, math.Copysign(0, -1), math.Inf(1), math.Inf(-1), math.NaN(), 0.5, -0.5, 1e10, -1e10, 1e30, 3e9, 255.9, -128.5}
+
+// randomDense returns a tensor of any values: floats include infinities, NaNs
+// and -0, integers their whole range.
+func randomDense(r *rand.Rand, dt tensor.Dtype, shape ...int) *tensor.Dense {
+	t := tensor.New(tensor.WithShape(shape...), tensor.Of(dt))
+	for i := 0; i < tensor.Shape(shape).TotalSize(); i++ {
+		bits := r.Uint64() >> uint(r.Intn(64))
+		f := r.NormFloat64() * 100
+		switch r.Intn(4) {
+		case 0:
+			f = oddFloats[r.Intn(len(oddFloats))]
+		case 1:
+			f = math.Float64frombits(r.Uint64())
+		}
+		var v interface{}
+		switch dt {
+		case tensor.Float32:
+			v = float32(f)
+			if r.Intn(4) == 0 {
+				v = math.Float32frombits(r.Uint32())
+			}
+		case tensor.Float64:
+			v = f
+		case tensor.Int:
+			v = int(bits)
+		case tensor.Int8:
+			v = int8(bits)
+		case tensor.Int16:
+			v = int16(bits)
+		case tensor.Int32:
+			v = int32(bits)
+		case tensor.Int64:
+			v = int64(bits)
+		case tensor.Uint8:
+			v = uint8(bits)
+		case tensor.Uint16:
+			v = uint16(bits)
+		case tensor.Uint32:
+			v = uint32(bits)
+		case tensor.Uint64:
+			v = bits
+		case tensor.Bool:
+			v = bits&1 == 1
+		case tensor.String:
+			v = fmt.Sprint(bits)
+		}
+		t.Set(i, v)
+	}
+	return t
+}
+
+// sameBits tells -0 from 0 and one NaN from another, which an ordinary comparison
+// does not.
+func sameBits(t *testing.T, want, got gorgonia.Value, what string, args ...interface{}) {
+	t.Helper()
+	w, g := want.(*tensor.Dense), got.(*tensor.Dense)
+	what = fmt.Sprintf(what, args...)
+	require.Equal(t, w.Dtype(), g.Dtype(), what)
+	require.True(t, sameDims(w.Shape(), g.Shape()), "%s: shape %v, want %v", what, g.Shape(), w.Shape())
+	bits := func(v interface{}) interface{} {
+		switch v := v.(type) {
+		case float32:
+			return math.Float32bits(v)
+		case float64:
+			return math.Float64bits(v)
+		}
+		return v
+	}
+	for i := 0; i < w.Shape().TotalSize(); i++ {
+		if bits(w.Get(i)) != bits(g.Get(i)) {
+			require.Fail(t, what, "element %d of %v is %v, want %v", i, w.Shape(), g.Get(i), w.Get(i))
+		}
+	}
+}
+
+// checkOp compares op with want on x, and that it leaves its inputs alone.
+func checkOp(t *testing.T, op gorgonia.Op, want *tensor.Dense, inputs ...*tensor.Dense) {
+	t.Helper()
+	values, before := make([]gorgonia.Value, len(inputs)), make([]*tensor.Dense, len(inputs))
+	for i, x := range inputs {
+		values[i], before[i] = x, x.Clone().(*tensor.Dense)
+	}
+	got, err := op.Do(values...)
+	require.NoError(t, err, "%v of %v %v", op, inputs[0].Dtype(), inputs[0].Shape())
+	sameBits(t, want, got, "%+v of %v %v", op, inputs[0].Dtype(), inputs[0].Shape())
+	for i := range inputs {
+		sameBits(t, before[i], inputs[i], "input %d of %v", i, op)
+	}
+}
+
+func randomShape(r *rand.Rand, rank int) []int {
+	shape := make([]int, rank)
+	for i := range shape {
+		shape[i] = 1 + r.Intn(7)
+	}
+	return shape
+}
+
+func TestGatherAsBefore(t *testing.T) {
+	r := rand.New(rand.NewSource(1))
+	for i := 0; i < 4000; i++ {
+		dt := copiedTypes[i%len(copiedTypes)]
+		x := randomDense(r, dt, randomShape(r, 1+r.Intn(4))...)
+		axis := r.Intn(x.Dims())
+		size := x.Shape()[axis]
+		indices := randomDense(r, tensor.Int64, randomShape(r, r.Intn(4))...)
+		for j := 0; j < indices.Shape().TotalSize(); j++ {
+			indices.Set(j, int64(r.Intn(2*size)-size)) // negative ones count from the end
+		}
+		want := tensor.New(tensor.WithShape(gatherOutputShape(x.Shape(), indices.Shape(), axis)...), tensor.Of(dt))
+		oldGather(x, want, tensorToInt64Slice(indices), indices.Shape(), axis)
+		if r.Intn(2) == 0 {
+			axis -= x.Dims()
+		}
+		checkOp(t, &gatherOp{axis: axis}, want, x, indices)
+		checkOp(t, &gatherOp{axis: axis, indices: tensorToInt64Slice(indices), indicesShape: indices.Shape()}, want, x)
+	}
+}
+
+func TestGatherChecksIndices(t *testing.T) {
+	x := tensor.New(tensor.WithShape(2, 3), tensor.WithBacking([]float32{1, 2, 3, 4, 5, 6}))
+	for _, tc := range []struct {
+		axis  int
+		index int64
+	}{{0, 2}, {0, -3}, {1, 3}, {1, -4}, {1, math.MaxInt64}, {2, 0}} {
+		_, err := doGather(x, []int64{tc.index}, tensor.Shape{1}, tc.axis)
+		require.Error(t, err, "%+v", tc)
+	}
+}
+
+// oldGather computes the coordinates of every element.
+func oldGather(data, result *tensor.Dense, indices []int64, indicesShape tensor.Shape, axis int) {
+	srcShape := data.Shape()
+	dstShape := result.Shape()
+	srcStrides := data.Strides()
+	dstStrides := result.Strides()
+	numIndicesDims := len(indicesShape)
+
+	dstCoords := make([]int, len(dstShape))
+	srcCoords := make([]int, len(srcShape))
+
+	for dstIdx := 0; dstIdx < dstShape.TotalSize(); dstIdx++ {
+		flatToCoordsInPlace(dstIdx, dstShape, dstCoords)
+		copy(srcCoords[:axis], dstCoords[:axis])
+
+		idxFlat := coordsToFlat(dstCoords[axis:axis+numIndicesDims], indicesShape)
+		srcIdx := int(indices[idxFlat])
+		if srcIdx < 0 {
+			srcIdx = srcShape[axis] + srcIdx
+		}
+		srcCoords[axis] = srcIdx
+		copy(srcCoords[axis+1:], dstCoords[axis+numIndicesDims:])
+
+		result.Set(coordsToFlatWithStrides(dstCoords, dstStrides), data.Get(coordsToFlatWithStrides(srcCoords, srcStrides)))
+	}
+}
+
+// coordsToFlat converts multi-dimensional coordinates to a flat index
+func coordsToFlat(coords []int, shape tensor.Shape) int {
+	idx := 0
+	stride := 1
+	for i := len(shape) - 1; i >= 0; i-- {
+		idx += coords[i] * stride
+		stride *= shape[i]
+	}
+	return idx
+}
+
+// coordsToFlatWithStrides converts multi-dimensional coordinates to a flat index using precomputed strides
+func coordsToFlatWithStrides(coords []int, strides []int) int {
+	idx := 0
+	for i, c := range coords {
+		idx += c * strides[i]
+	}
+	return idx
+}
+
