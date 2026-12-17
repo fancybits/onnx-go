@@ -21,6 +21,22 @@ void kernel_sse2_4x8(KERNEL_ARGS);
 kernel_fn kernel_avx2_6x16(void);
 #endif
 
+// out[i] = erf(x[i])
+typedef void (*kernel_erf_fn)(float *out, const float *x, int64_t n);
+
+// out[i] = a[i*da] op b[i*db], with da and db 0 or 1, and op one of + - * /
+typedef void (*kernel_binary_fn)(float *out, const float *a, int64_t da,
+                                 const float *b, int64_t db, int64_t n, int op);
+
+void kernel_erf(float *out, const float *x, int64_t n);
+void kernel_binary(float *out, const float *a, int64_t da, const float *b,
+                   int64_t db, int64_t n, int op);
+#if defined(__x86_64__)
+// Return NULL like kernel_avx2_6x16.
+kernel_erf_fn kernel_avx2_erf(void);
+kernel_binary_fn kernel_avx2_binary(void);
+#endif
+
 // Copies n elements, 8 or 16, for each of kw steps of dx in each of kh steps of
 // dy in each of the planes, one after the other.
 void kernel_gather(float *dst, const float *src, int64_t planes, int64_t plane,

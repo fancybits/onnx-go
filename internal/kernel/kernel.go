@@ -1,6 +1,7 @@
-// Package kernel computes convolutions and matrix products.
+// Package kernel computes convolutions, matrix products and some elementwise
+// functions.
 //
-// Both come down to the same thing: every output is a sum of products over k
+// Convolutions and matrix products come down to the same thing: every output is a sum of products over k
 // terms. The outputs are computed a tile at a time, M that use different
 // weights by N that use different inputs, small enough for the sums to stay in
 // registers. For that the weights are packed once into panels of M (Pack), and
@@ -26,6 +27,10 @@ type tile[T Float] struct {
 	// gather copies the n elements of src that start at each point of the grid
 	// to dst, one after the other.
 	gather func(dst, src []T, g grid, n int)
+	// erf sets out to the error function of x.
+	erf func(out, x []T)
+	// binary sets out[i] to a[i*da] op b[i*db]. da and db are 0 or 1.
+	binary func(op Binary, out, a []T, da int, b []T, db int)
 }
 
 // grid is where the elements of a filter fall on its input: kw columns dx apart
@@ -37,9 +42,9 @@ type grid struct{ planes, plane, kh, dy, kw, dx int }
 const blockTerms = 256
 
 // tiles32 lists the versions this CPU can run, the fastest last.
-var tiles32 = []tile[float32]{{name: "go", m: 4, n: 4, run: tileGo[float32], row: rowGo[float32], gather: gatherGo[float32]}}
+var tiles32 = []tile[float32]{{name: "go", m: 4, n: 4, run: tileGo[float32], row: rowGo[float32], gather: gatherGo[float32], erf: erfGo[float32], binary: binaryGo[float32]}}
 
-var tile64 = tile[float64]{name: "go", m: 4, n: 4, run: tileGo[float64], row: rowGo[float64], gather: gatherGo[float64]}
+var tile64 = tile[float64]{name: "go", m: 4, n: 4, run: tileGo[float64], row: rowGo[float64], gather: gatherGo[float64], erf: erfGo[float64], binary: binaryGo[float64]}
 
 func bestTile[T Float]() tile[T] {
 	if t, ok := any(tiles32[len(tiles32)-1]).(tile[T]); ok {
