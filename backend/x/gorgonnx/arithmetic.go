@@ -15,13 +15,13 @@ import (
 //
 // Those ops need operands of the same shape, so broadcasting means making
 // copies, even of a single number. This reads the operands where they are.
-func applyArithmetic(op kernel.Binary, n *Node, children []*Node) (bool, error) {
+func applyArithmetic(g *Graph, op kernel.Binary, n *Node, children []*Node) (bool, error) {
 	a, b := children[0].gorgoniaNode, children[1].gorgoniaNode
 	dt := a.Dtype()
 	if dt != b.Dtype() || (dt != tensor.Float32 && dt != tensor.Float64) || (a.Dims() == 0 && b.Dims() == 0) {
 		return false, nil
 	}
-	out, err := gorgonia.ApplyOp(&arithmeticOp{op: op, dims: [2]int{a.Dims(), b.Dims()}}, a, b)
+	out, err := gorgonia.ApplyOp(&arithmeticOp{op: op, dims: [2]int{a.Dims(), b.Dims()}, threads: g.threads}, a, b)
 	if err != nil {
 		return false, err
 	}
@@ -32,8 +32,9 @@ func applyArithmetic(op kernel.Binary, n *Node, children []*Node) (bool, error) 
 // arithmeticOp computes a op b with ONNX's broadcasting.
 type arithmeticOp struct {
 	pureOp
-	op   kernel.Binary
-	dims [2]int // of a and b
+	op      kernel.Binary
+	dims    [2]int // of a and b
+	threads *threads
 }
 
 func (o *arithmeticOp) Arity() int { return 2 }
@@ -116,9 +117,9 @@ func (o *arithmeticOp) UsePreallocDo(prealloc gorgonia.Value, inputs ...gorgonia
 	out := reuse(prealloc, shape, a.Dtype())
 	switch a.Dtype() {
 	case tensor.Float32:
-		kernel.Broadcast(o.op, out.Float32s(), a.Float32s(), b.Float32s(), shape, shapeA, shapeB)
+		kernel.Broadcast(o.threads.count(), o.op, out.Float32s(), a.Float32s(), b.Float32s(), shape, shapeA, shapeB)
 	case tensor.Float64:
-		kernel.Broadcast(o.op, out.Float64s(), a.Float64s(), b.Float64s(), shape, shapeA, shapeB)
+		kernel.Broadcast(o.threads.count(), o.op, out.Float64s(), a.Float64s(), b.Float64s(), shape, shapeA, shapeB)
 	default:
 		return nil, fmt.Errorf("%v: unsupported type %v", o, a.Dtype())
 	}

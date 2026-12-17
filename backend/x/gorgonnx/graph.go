@@ -22,6 +22,31 @@ type Graph struct {
 	results   []result
 	groups    [][]*Node // a reference of all the nodes that belongs to a group
 	opset     int64     // default-domain operator set version, 0 if the model did not say
+	threads   *threads  // shared with the bodies of loops
+}
+
+// threads is how many threads an operator may use. Operators keep a pointer to
+// that of their graph, so a change needs no new graph.
+type threads int
+
+func (t *threads) count() int {
+	if t == nil || *t < 1 {
+		return 1
+	}
+	return int(*t)
+}
+
+// SetThreads sets how many threads an operator of this graph may use, the one
+// that calls Run included. The default is 1. Results do not depend on it.
+//
+// Conv, MatMul with a constant matrix, Add, Sub, Mul, Div, Erf, Relu and
+// LeakyRelu use more than one, if there is enough to do. Operators still run one
+// after the other. It must not be called during a run.
+func (g *Graph) SetThreads(n int) {
+	if g.threads == nil {
+		g.threads = new(threads)
+	}
+	*g.threads = threads(n)
 }
 
 // opsetBefore reports whether the model declares a default operator set older

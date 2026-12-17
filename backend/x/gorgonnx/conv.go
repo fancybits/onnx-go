@@ -93,7 +93,7 @@ func (c *conv) apply(g *Graph, ns ...*Node) error {
 		}
 	}
 
-	op := &convOp{window: w, group: c.group, constant: true}
+	op := &convOp{window: w, group: c.group, constant: true, threads: g.threads}
 	inputs := []*gorgonia.Node{x, filter}
 	if len(children) == 3 {
 		inputs = append(inputs, children[2].gorgoniaNode)
@@ -124,6 +124,7 @@ type convOp struct {
 	group    int
 	bias     bool
 	constant bool // the filter and the bias are the same in every run
+	threads  *threads
 
 	conv32 *kernel.Conv[float32]
 	conv64 *kernel.Conv[float64]
@@ -226,7 +227,7 @@ func convolve[T kernel.Float](c *convOp, conv **kernel.Conv[T], s kernel.Shape, 
 		}
 		*conv = kernel.NewConv(s, data(in[1]), bias)
 	}
-	(*conv).Run(data(out), data(in[0]))
+	(*conv).Run(c.threads.count(), data(out), data(in[0]))
 }
 
 func (c *convOp) String() string {

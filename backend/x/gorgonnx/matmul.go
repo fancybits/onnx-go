@@ -45,7 +45,7 @@ func (a *matMul) apply(g *Graph, ns ...*Node) error {
 		return errors.New("matmul: a scalar is not allowed")
 	}
 	if dt := x.Dtype(); len(xShape) >= 2 && len(yShape) == 2 && isConstNode(children[1]) && (dt == tensor.Float32 || dt == tensor.Float64) {
-		n.gorgoniaNode, err = gorgonia.ApplyOp(&constMatMulOp{dims: len(xShape)}, x, y)
+		n.gorgoniaNode, err = gorgonia.ApplyOp(&constMatMulOp{dims: len(xShape), threads: g.threads}, x, y)
 		return err
 	}
 	if len(xShape) <= 2 && len(yShape) <= 2 {
@@ -162,7 +162,8 @@ func flattenBatch(x *gorgonia.Node, own, batch, matrix tensor.Shape) (*gorgonia.
 // in every run.
 type constMatMulOp struct {
 	pureOp
-	dims int // of x
+	dims    int // of x
+	threads *threads
 
 	product32 *kernel.MatMul[float32]
 	product64 *kernel.MatMul[float64]
@@ -210,12 +211,12 @@ func (m *constMatMulOp) UsePreallocDo(prealloc gorgonia.Value, inputs ...gorgoni
 		if m.product32 == nil {
 			m.product32 = kernel.NewMatMul(y.Float32s(), k, n)
 		}
-		m.product32.Run(out.Float32s(), x.Float32s())
+		m.product32.Run(m.threads.count(), out.Float32s(), x.Float32s())
 	case tensor.Float64:
 		if m.product64 == nil {
 			m.product64 = kernel.NewMatMul(y.Float64s(), k, n)
 		}
-		m.product64.Run(out.Float64s(), x.Float64s())
+		m.product64.Run(m.threads.count(), out.Float64s(), x.Float64s())
 	default:
 		return nil, fmt.Errorf("%v: unsupported type %v", m, x.Dtype())
 	}

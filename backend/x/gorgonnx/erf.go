@@ -26,16 +26,16 @@ func (*erf) apply(g *Graph, ns ...*Node) error {
 		return err
 	}
 	var err error
-	n.gorgoniaNode, err = gorgonia.ApplyOp(&elementwiseOp{name: "Erf", fill: fillErf}, children[0].gorgoniaNode)
+	n.gorgoniaNode, err = gorgonia.ApplyOp(&elementwiseOp{name: "Erf", fill: fillErf, threads: g.threads}, children[0].gorgoniaNode)
 	return err
 }
 
-func fillErf(out, x *tensor.Dense) error {
+func fillErf(threads int, out, x *tensor.Dense) error {
 	switch x.Dtype() {
 	case tensor.Float32:
-		kernel.Erf(out.Float32s(), x.Float32s())
+		kernel.Erf(threads, out.Float32s(), x.Float32s())
 	case tensor.Float64:
-		kernel.Erf(out.Float64s(), x.Float64s())
+		kernel.Erf(threads, out.Float64s(), x.Float64s())
 	default:
 		return fmt.Errorf("unsupported type %v", x.Dtype())
 	}

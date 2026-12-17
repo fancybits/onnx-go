@@ -48,5 +48,5 @@ func TestErfGELU(t *testing.T) {
 
 func TestErfRefusesIntegers(t *testing.T) {
 	x := tensor.New(tensor.WithShape(2), tensor.WithBacking([]int64{1, 2}))
-	assert.Error(t, fillErf(x, x))
+	assert.Error(t, fillErf(1, x, x))
 }

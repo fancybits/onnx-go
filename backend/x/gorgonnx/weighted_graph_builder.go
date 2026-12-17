@@ -7,8 +7,9 @@ import (
 // NewGraph ...
 func NewGraph() *Graph {
 	return &Graph{
-		g:      newWeightedDirectedGraph(),
-		groups: make([][]*Node, 0),
+		g:       newWeightedDirectedGraph(),
+		groups:  make([][]*Node, 0),
+		threads: new(threads),
 	}
 }
 

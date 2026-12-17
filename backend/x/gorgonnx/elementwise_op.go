@@ -16,8 +16,10 @@ type elementwiseOp struct {
 	// name identifies the op to Gorgonia (see hashString), so it has to
 	// contain every parameter fill depends on.
 	name string
-	// fill writes to out, which has the shape and type of x.
-	fill func(out, x *tensor.Dense) error
+	// fill writes to out, which has the shape and type of x, with up to the
+	// given number of threads.
+	fill    func(threads int, out, x *tensor.Dense) error
+	threads *threads
 }
 
 func (e *elementwiseOp) Arity() int { return 1 }
@@ -45,7 +47,7 @@ func (e *elementwiseOp) UsePreallocDo(prealloc gorgonia.Value, inputs ...gorgoni
 		return nil, fmt.Errorf("%v: %w", e, err)
 	}
 	out := reuse(prealloc, x.Shape(), x.Dtype())
-	if err := e.fill(out, x); err != nil {
+	if err := e.fill(e.threads.count(), out, x); err != nil {
 		return nil, fmt.Errorf("%v: %w", e, err)
 	}
 	return out, nil

@@ -2,8 +2,12 @@ package kernel
 
 import "math"
 
-// Erf sets out to the error function of x, element by element.
-func Erf[T Float](out, x []T) { bestTile[T]().erf(out, x) }
+// Erf sets out to the error function of x, element by element, with up to the
+// given number of threads.
+func Erf[T Float](threads int, out, x []T) {
+	t := bestTile[T]()
+	Elementwise(threads, len(x), func(from, to int) { t.erf(out[from:to], x[from:to]) })
+}
 
 func erfGo[T Float](out, x []T) {
 	for i, v := range x {
@@ -45,18 +49,17 @@ func binaryGo[T Float](op Binary, out, a []T, da int, b []T, db int) {
 
 // Broadcast sets out, which has the given shape, to a op b. The shapes of a and
 // b have as many dimensions as out has. Where one is 1 and that of out is not,
-// the elements repeat.
-func Broadcast[T Float](op Binary, out, a, b []T, shape, shapeA, shapeB []int) {
-	broadcast(bestTile[T](), op, out, a, b, shape, shapeA, shapeB)
+// the elements repeat. It uses up to the given number of threads.
+func Broadcast[T Float](threads int, op Binary, out, a, b []T, shape, shapeA, shapeB []int) {
+	broadcast(bestTile[T](), limit(threads, len(out), minElements), op, out, a, b, shape, shapeA, shapeB)
 }
 
-func broadcast[T Float](t tile[T], op Binary, out, a, b []T, shape, shapeA, shapeB []int) {
+func broadcast[T Float](t tile[T], threads int, op Binary, out, a, b []T, shape, shapeA, shapeB []int) {
 	if len(out) == 0 {
 		return
 	}
 	// The dimensions, the last one first, with how far a step along each moves
 	// in a and b. Those that one loop can cover are merged.
-	type dim struct{ n, da, db int }
 	dims := make([]dim, 0, len(shape))
 	sizeA, sizeB := 1, 1
 	for i := len(shape) - 1; i >= 0; i-- {
@@ -80,15 +83,31 @@ func broadcast[T Float](t tile[T], op Binary, out, a, b []T, shape, shapeA, shap
 	if len(dims) == 0 {
 		dims = append(dims, dim{n: 1})
 	}
+	parallel(threads, len(out), func(_, from, to int) { broadcastRange(t, op, out, a, b, dims, from, to) })
+}
+
+// dim is a dimension of a result, with how far a step along it moves in the
+// operands.
+type dim struct{ n, da, db int }
+
+// broadcastRange computes the elements of out from one up to another.
+func broadcastRange[T Float](t tile[T], op Binary, out, a, b []T, dims []dim, from, to int) {
 	// The strides of the last dimension that is not 1 can only be 0 or 1.
 	inner, outer := dims[0], dims[1:]
-	at := make([]int, len(outer))
-	atA, atB := 0, 0
-	for {
-		t.binary(op, out[:inner.n], a[atA:], inner.da, b[atB:], inner.db)
-		if out = out[inner.n:]; len(out) == 0 {
-			return
+	at, atA, atB := make([]int, len(outer)), 0, 0
+	for i, rest := 0, from/inner.n; i < len(outer); i++ {
+		d := outer[i]
+		at[i] = rest % d.n
+		rest /= d.n
+		atA, atB = atA+at[i]*d.da, atB+at[i]*d.db
+	}
+	for skip := from % inner.n; from < to; skip = 0 {
+		n := inner.n - skip
+		if n > to-from {
+			n = to - from
 		}
+		t.binary(op, out[from:from+n], a[atA+skip*inner.da:], inner.da, b[atB+skip*inner.db:], inner.db)
+		from += n
 		for i, d := range outer {
 			at[i]++
 			atA, atB = atA+d.da, atB+d.db

@@ -161,8 +161,8 @@ func (w *weights[T]) sum(out []T, row int, x []T, first, last int) {
 
 // MatMul multiplies matrices with a right operand that stays the same.
 type MatMul[T Float] struct {
-	w *weights[T]
-	s scratch[T]
+	w       *weights[T]
+	scratch []scratch[T] // one per thread
 }
 
 // NewMatMul prepares products with w, which is (k, n).
@@ -171,35 +171,53 @@ func NewMatMul[T Float](w []T, k, n int) *MatMul[T] {
 }
 
 // Run sets out, which is (m, n), to the product of a, which is (m, k), and the
-// matrix m was made for.
-func (m *MatMul[T]) Run(out, a []T) {
-	k, cols, n := m.w.k, m.w.outputs, m.w.tile.n
+// matrix m was made for, with up to the given number of threads.
+func (m *MatMul[T]) Run(threads int, out, a []T) {
 	if len(out) == 0 {
 		return
 	}
-	m.s.grow(m.w)
-	for r0 := 0; r0*cols < len(out); r0 += n {
-		rows := len(out)/cols - r0
-		if rows > n {
-			rows = n
+	m.run(limit(threads, len(out)*m.w.k, minTerms), out, a)
+}
+
+func (m *MatMul[T]) run(threads int, out, a []T) {
+	for len(m.scratch) < threads {
+		m.scratch = append(m.scratch, scratch[T]{})
+	}
+	cols, n := m.w.outputs, m.w.tile.n
+	rows := len(out) / cols
+	parallel(threads, (rows+n-1)/n, func(worker, from, to int) {
+		s := &m.scratch[worker]
+		s.grow(m.w)
+		for r := from * n; r < to*n && r < rows; r += n {
+			end := r + n
+			if end > rows {
+				end = rows
+			}
+			m.rows(s, out[r*cols:end*cols], a[r*m.w.k:end*m.w.k])
 		}
-		for i := 0; i < n; i++ {
-			if i >= rows {
-				for t := 0; t < k; t++ {
-					m.s.x[t*n+i] = 0
-				}
-				continue
+	})
+}
+
+// rows computes as many rows as fit in a tile.
+func (m *MatMul[T]) rows(s *scratch[T], out, a []T) {
+	k, cols, n := m.w.k, m.w.outputs, m.w.tile.n
+	rows := len(out) / cols
+	for i := 0; i < n; i++ {
+		if i >= rows {
+			for t := 0; t < k; t++ {
+				s.x[t*n+i] = 0
 			}
-			for t, v := range a[(r0+i)*k : (r0+i+1)*k] {
-				m.s.x[t*n+i] = v
-			}
+			continue
 		}
-		m.w.sum(m.s.acc, n, m.s.x, 0, m.w.panels)
-		for i := 0; i < rows; i++ {
-			dst := out[(r0+i)*cols : (r0+i+1)*cols]
-			for c := range dst {
-				dst[c] = m.s.acc[c*n+i]
-			}
+		for t, v := range a[i*k : (i+1)*k] {
+			s.x[t*n+i] = v
+		}
+	}
+	m.w.sum(s.acc, n, s.x, 0, m.w.panels)
+	for i := 0; i < rows; i++ {
+		dst := out[i*cols : (i+1)*cols]
+		for c := range dst {
+			dst[c] = s.acc[c*n+i]
 		}
 	}
 }

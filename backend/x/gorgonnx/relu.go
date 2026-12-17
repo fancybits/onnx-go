@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/owulveryck/onnx-go"
+	"github.com/owulveryck/onnx-go/internal/kernel"
 	"gorgonia.org/gorgonia"
 	"gorgonia.org/tensor"
 )
@@ -18,19 +19,20 @@ func init() {
 
 // newReluOp scales negative elements by alpha. gorgonia.Rectify multiplies by a
 // mask of zeros and ones instead, which turns -Inf into NaN.
-func newReluOp(alpha float32) *elementwiseOp {
+func newReluOp(alpha float32, t *threads) *elementwiseOp {
 	return &elementwiseOp{
-		name: fmt.Sprintf("Relu(%v)", alpha),
-		fill: func(out, x *tensor.Dense) error {
+		name:    fmt.Sprintf("Relu(%v)", alpha),
+		threads: t,
+		fill: func(threads int, out, x *tensor.Dense) error {
 			switch x.Dtype() {
 			case tensor.Float32:
-				leak(out.Float32s(), x.Float32s(), alpha)
+				leak(threads, out.Float32s(), x.Float32s(), alpha)
 			case tensor.Float64:
-				leak(out.Float64s(), x.Float64s(), float64(alpha))
+				leak(threads, out.Float64s(), x.Float64s(), float64(alpha))
 			case tensor.Int32:
-				leak(out.Int32s(), x.Int32s(), int32(alpha))
+				leak(threads, out.Int32s(), x.Int32s(), int32(alpha))
 			case tensor.Int64:
-				leak(out.Int64s(), x.Int64s(), int64(alpha))
+				leak(threads, out.Int64s(), x.Int64s(), int64(alpha))
 			default:
 				return fmt.Errorf("unsupported type %v", x.Dtype())
 			}
@@ -39,7 +41,11 @@ func newReluOp(alpha float32) *elementwiseOp {
 	}
 }
 
-func leak[T float32 | float64 | int32 | int64](dst, src []T, alpha T) {
+func leak[T float32 | float64 | int32 | int64](threads int, dst, src []T, alpha T) {
+	kernel.Elementwise(threads, len(src), func(from, to int) { leakRange(dst[from:to], src[from:to], alpha) })
+}
+
+func leakRange[T float32 | float64 | int32 | int64](dst, src []T, alpha T) {
 	dst = dst[:len(src)]
 	if alpha == 0 {
 		// Separate because 0 * -Inf is NaN.
@@ -91,6 +97,6 @@ func applyRelu(g *Graph, n *Node, alpha float32) error {
 		return err
 	}
 	var err error
-	n.gorgoniaNode, err = gorgonia.ApplyOp(newReluOp(alpha), children[0].gorgoniaNode)
+	n.gorgoniaNode, err = gorgonia.ApplyOp(newReluOp(alpha, g.threads), children[0].gorgoniaNode)
 	return err
 }

@@ -34,7 +34,7 @@ func (a *hadamardProd) apply(g *Graph, n ...*Node) error {
 		return nil
 	}
 
-	if ok, err := applyArithmetic(kernel.Mul, n[0], children); ok || err != nil {
+	if ok, err := applyArithmetic(g, kernel.Mul, n[0], children); ok || err != nil {
 		return err
 	}
 
@@ -79,7 +79,7 @@ func (a *hadamardDiv) apply(g *Graph, n ...*Node) error {
 		return nil
 	}
 
-	if ok, err := applyArithmetic(kernel.Div, n[0], children); ok || err != nil {
+	if ok, err := applyArithmetic(g, kernel.Div, n[0], children); ok || err != nil {
 		return err
 	}
 
@@ -124,7 +124,7 @@ func (a *sub) apply(g *Graph, n ...*Node) error {
 		return nil
 	}
 
-	if ok, err := applyArithmetic(kernel.Sub, n[0], children); ok || err != nil {
+	if ok, err := applyArithmetic(g, kernel.Sub, n[0], children); ok || err != nil {
 		return err
 	}
 
@@ -169,7 +169,7 @@ func (a *add) apply(g *Graph, n ...*Node) error {
 		return nil
 	}
 
-	if ok, err := applyArithmetic(kernel.Add, n[0], children); ok || err != nil {
+	if ok, err := applyArithmetic(g, kernel.Add, n[0], children); ok || err != nil {
 		return err
 	}
 
