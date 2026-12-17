@@ -1,0 +1,33 @@
+#ifndef ONNX_GO_KERNEL_H
+#define ONNX_GO_KERNEL_H
+
+#include <stdint.h>
+
+// For each of the panels, with M and N the size of a tile:
+//   acc[m][n] += sum over k of w[k][m] * x[k][n]
+// acc is (panels, M, N). w holds one panel every stride floats, each (k, M).
+// x is (k, N) and the same for all panels.
+#define KERNEL_ARGS                                                            \
+  float *acc, const float *w, int64_t stride, const float *x, int64_t k,       \
+      int64_t panels
+
+typedef void (*kernel_fn)(KERNEL_ARGS);
+
+#if defined(__aarch64__)
+void kernel_neon_8x8(KERNEL_ARGS);
+#elif defined(__x86_64__)
+void kernel_sse2_4x8(KERNEL_ARGS);
+// Returns NULL if the compiler is too old to build it.
+kernel_fn kernel_avx2_6x16(void);
+#endif
+
+// Copies n elements, 8 or 16, for each of kw steps of dx in each of kh steps of
+// dy in each of the planes, one after the other.
+void kernel_gather(float *dst, const float *src, int64_t planes, int64_t plane,
+                   int64_t kh, int64_t dy, int64_t kw, int64_t dx, int64_t n);
+
+// y[i] += sum over t of a[t] * x[i + t*step], for n elements and k terms
+void kernel_row(float *y, const float *x, const float *a, int64_t step,
+                int64_t n, int64_t k);
+
+#endif
