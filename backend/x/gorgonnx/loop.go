@@ -189,7 +189,7 @@ func (l *loop) apply(g *Graph, ns ...*Node) error {
 			}
 		}
 
-		if err := child.populateExprgraph(); err != nil {
+		if err := child.populateExprgraph(nil, nil); err != nil {
 			// Deliberately %v, not %w: only the capture pre-check above may
 			// report errNotReady, because only it runs before any side effect.
 			// By this point iterations 0..t have already been written into the

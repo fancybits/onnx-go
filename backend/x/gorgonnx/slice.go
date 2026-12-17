@@ -1,10 +1,8 @@
 package gorgonnx
 
 import (
-	"encoding/binary"
 	"fmt"
 	"hash"
-	"hash/fnv"
 
 	"github.com/chewxy/hm"
 	"github.com/owulveryck/onnx-go"
@@ -78,8 +76,12 @@ func clamp(v, min, max int64) int64 {
 	return v
 }
 
-// doSlice performs the slice operation on a tensor
-func doSlice(input *tensor.Dense, starts, ends, axes, steps []int64) (*tensor.Dense, error) {
+// doSlice performs the slice operation on a tensor, into prealloc if it fits
+func doSlice(prealloc gorgonia.Value, input *tensor.Dense, starts, ends, axes, steps []int64) (*tensor.Dense, error) {
+	input, err := denseValue(input)
+	if err != nil {
+		return nil, err
+	}
 	inputShape := input.Shape()
 	numDims := len(inputShape)
 
@@ -101,39 +103,106 @@ func doSlice(input *tensor.Dense, starts, ends, axes, steps []int64) (*tensor.De
 		outputShape[axis] = params[axis].size()
 	}
 
-	result := tensor.New(tensor.WithShape(outputShape...), tensor.Of(input.Dtype()))
+	result := reuse(prealloc, outputShape, input.Dtype())
 
 	if outputShape.TotalSize() == 0 {
 		return result, nil
 	}
 
-	// Copy data with slicing
-	srcShape := input.Shape()
-	totalSize := outputShape.TotalSize()
-	for dstIdx := 0; dstIdx < totalSize; dstIdx++ {
-		dstCoords := flatToCoords(dstIdx, outputShape)
-
-		srcCoords := make([]int, numDims)
-		for dim := 0; dim < numDims; dim++ {
-			srcCoords[dim] = int(params[dim].start) + dstCoords[dim]*int(params[dim].step)
-			if srcCoords[dim] < 0 || srcCoords[dim] >= srcShape[dim] {
-				return nil, fmt.Errorf("slice: source index out of bounds: dim %d, index %d, size %d", dim, srcCoords[dim], srcShape[dim])
-			}
-		}
-
-		val, err := input.At(srcCoords...)
-		if err != nil {
-			return nil, err
-		}
-		if err := result.SetAt(val, dstCoords...); err != nil {
-			return nil, err
-		}
+	start, strides := 0, make([]int, numDims)
+	for dim, stride := numDims-1, 1; dim >= 0; dim-- {
+		start += int(params[dim].start) * stride
+		strides[dim] = int(params[dim].step) * stride
+		stride *= inputShape[dim]
 	}
-
+	if !copyStrided(result.Data(), input.Data(), outputShape, start, strides) {
+		return nil, fmt.Errorf("slice: unsupported type %v", input.Dtype())
+	}
 	return result, nil
 }
 
+// copyStrided fills dst, which has the given shape, from src: the first element
+// is at start, and a step along a dimension moves by its stride. It reports false
+// for a type it does not know.
+func copyStrided(dst, src interface{}, shape tensor.Shape, start int, strides []int) bool {
+	switch dst := dst.(type) {
+	case []float32:
+		copyStridedOf(dst, src.([]float32), shape, start, strides)
+	case []float64:
+		copyStridedOf(dst, src.([]float64), shape, start, strides)
+	case []int:
+		copyStridedOf(dst, src.([]int), shape, start, strides)
+	case []int8:
+		copyStridedOf(dst, src.([]int8), shape, start, strides)
+	case []int16:
+		copyStridedOf(dst, src.([]int16), shape, start, strides)
+	case []int32:
+		copyStridedOf(dst, src.([]int32), shape, start, strides)
+	case []int64:
+		copyStridedOf(dst, src.([]int64), shape, start, strides)
+	case []uint:
+		copyStridedOf(dst, src.([]uint), shape, start, strides)
+	case []uint8:
+		copyStridedOf(dst, src.([]uint8), shape, start, strides)
+	case []uint16:
+		copyStridedOf(dst, src.([]uint16), shape, start, strides)
+	case []uint32:
+		copyStridedOf(dst, src.([]uint32), shape, start, strides)
+	case []uint64:
+		copyStridedOf(dst, src.([]uint64), shape, start, strides)
+	case []bool:
+		copyStridedOf(dst, src.([]bool), shape, start, strides)
+	case []string:
+		copyStridedOf(dst, src.([]string), shape, start, strides)
+	case []complex64:
+		copyStridedOf(dst, src.([]complex64), shape, start, strides)
+	case []complex128:
+		copyStridedOf(dst, src.([]complex128), shape, start, strides)
+	default:
+		return false
+	}
+	return true
+}
+
+func copyStridedOf[T any](dst, src []T, shape tensor.Shape, at int, strides []int) {
+	// What is contiguous at the end is copied at once.
+	run, dims := 1, len(shape)
+	for ; dims > 0 && (shape[dims-1] == 1 || strides[dims-1] == run); dims-- {
+		run *= shape[dims-1]
+	}
+	last, step := 1, 0
+	if dims > 0 {
+		dims--
+		last, step = shape[dims], strides[dims]
+	}
+	coords := make([]int, dims)
+	for len(dst) > 0 {
+		if run == 1 {
+			for i := range dst[:last] {
+				dst[i] = src[at+i*step]
+			}
+		} else {
+			for i := 0; i < last; i++ {
+				copy(dst[i*run:(i+1)*run], src[at+i*step:])
+			}
+		}
+		dst = dst[last*run:]
+		for d := dims - 1; d >= 0; d-- {
+			coords[d]++
+			at += strides[d]
+			if coords[d] < shape[d] {
+				break
+			}
+			at -= shape[d] * strides[d]
+			coords[d] = 0
+		}
+	}
+}
+
+// sliceOp slices a tensor. Gorgonia has one too, which copies element by element
+// and takes two slices for the same if their bounds differ by multiples of 256.
 type sliceOp struct {
+	pureOp
 	starts []int64
 	ends   []int64
 	axes   []int64
@@ -167,45 +236,23 @@ func (s *sliceOp) InferShape(inputs ...gorgonia.DimSizer) (tensor.Shape, error) 
 }
 
 func (s *sliceOp) Do(inputs ...gorgonia.Value) (gorgonia.Value, error) {
-	if len(inputs) != 1 {
-		return nil, fmt.Errorf("slice: expected 1 input, got %d", len(inputs))
-	}
-
-	input, ok := inputs[0].(*tensor.Dense)
-	if !ok {
-		return nil, fmt.Errorf("slice: only dense tensors are supported")
-	}
-
-	return doSlice(input, s.starts, s.ends, s.axes, s.steps)
+	return s.UsePreallocDo(nil, inputs...)
 }
 
-func (s *sliceOp) ReturnsPtr() bool     { return false }
-func (s *sliceOp) CallsExtern() bool    { return false }
-func (s *sliceOp) OverwritesInput() int { return -1 }
-
-func (s *sliceOp) WriteHash(h hash.Hash) {
-	binary.Write(h, binary.LittleEndian, []byte("slice"))
-	for _, v := range s.starts {
-		binary.Write(h, binary.LittleEndian, v)
+// UsePreallocDo lets the VM reuse the memory of the previous run.
+func (s *sliceOp) UsePreallocDo(prealloc gorgonia.Value, inputs ...gorgonia.Value) (gorgonia.Value, error) {
+	input, err := denseValue(inputs[0])
+	if err != nil {
+		return nil, fmt.Errorf("slice: %w", err)
 	}
-	for _, v := range s.ends {
-		binary.Write(h, binary.LittleEndian, v)
-	}
-	for _, v := range s.axes {
-		binary.Write(h, binary.LittleEndian, v)
-	}
-	for _, v := range s.steps {
-		binary.Write(h, binary.LittleEndian, v)
-	}
+	return doSlice(prealloc, input, s.starts, s.ends, s.axes, s.steps)
 }
 
-func (s *sliceOp) Hashcode() uint32 {
-	h := fnv.New32a()
-	s.WriteHash(h)
-	return h.Sum32()
+func (s *sliceOp) String() string {
+	return fmt.Sprintf("Slice(starts %v, ends %v, axes %v, steps %v)", s.starts, s.ends, s.axes, s.steps)
 }
-
-func (s *sliceOp) String() string { return "Slice" }
+func (s *sliceOp) WriteHash(h hash.Hash) { writeString(h, s) }
+func (s *sliceOp) Hashcode() uint32      { return hashString(s) }
 
 type slice struct{}
 
@@ -297,24 +344,6 @@ func (s *slice) apply(g *Graph, ns ...*Node) error {
 		}
 	}
 
-	// Check if we can use Gorgonia's built-in Slice (step=1, no size-1 or
-	// empty results)
-	canUseBuiltin := true
-	for i, axis := range axes {
-		if steps[i] != 1 {
-			canUseBuiltin = false
-			break
-		}
-		if axis < 0 {
-			axis = int64(numDims) + axis
-		}
-		p := normalizeSliceParam(starts[i], ends[i], steps[i], int64(dataShape[axis]))
-		if p.size() <= 1 {
-			canUseBuiltin = false
-			break
-		}
-	}
-
 	// If data is a genuine compile-time constant, perform the slice immediately.
 	// Anything else goes down the symbolic path, which computes the same result
 	// at run time from whatever is bound then.
@@ -324,7 +353,7 @@ func (s *slice) apply(g *Graph, ns ...*Node) error {
 		if !ok {
 			return fmt.Errorf("slice: data must be a dense tensor")
 		}
-		result, err := doSlice(dataD, starts, ends, axes, steps)
+		result, err := doSlice(nil, dataD, starts, ends, axes, steps)
 		if err != nil {
 			return fmt.Errorf("slice constant: %w", err)
 		}
@@ -336,29 +365,8 @@ func (s *slice) apply(g *Graph, ns ...*Node) error {
 		return nil
 	}
 
-	// Use custom Op for complex cases (non-1 steps, size-1 or empty results)
-	if !canUseBuiltin {
-		op := &sliceOp{starts: starts, ends: ends, axes: axes, steps: steps}
-		var err error
-		n.gorgoniaNode, err = gorgonia.ApplyOp(op, data)
-		return err
-	}
-
-	// Use Gorgonia's built-in Slice for simple cases
-	slices := make([]tensor.Slice, numDims)
-	for i, axis := range axes {
-		if axis < 0 {
-			axis = int64(numDims) + axis
-		}
-		p := normalizeSliceParam(starts[i], ends[i], 1, int64(dataShape[axis]))
-		if p.start > p.end {
-			p.start = p.end
-		}
-		slices[axis] = gorgonia.S(int(p.start), int(p.end))
-	}
-
 	var err error
-	n.gorgoniaNode, err = gorgonia.Slice(data, slices...)
+	n.gorgoniaNode, err = gorgonia.ApplyOp(&sliceOp{starts: starts, ends: ends, axes: axes, steps: steps}, data)
 	return err
 }
 

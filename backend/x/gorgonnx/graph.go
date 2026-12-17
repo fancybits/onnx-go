@@ -289,7 +289,7 @@ func (g *Graph) PopulateExprgraph() error {
 			results = append(results, n)
 		}
 	}
-	err := g.populateExprgraph()
+	err := g.populateExprgraph(g.findGelus())
 	if err == nil {
 		err = g.collectResults(results)
 	}

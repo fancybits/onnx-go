@@ -60,52 +60,75 @@
   for (; i < n; i++)                                                           \
     for (int64_t t = 0; t < k; t++) y[i] = LANE_MADD(y[i], x[i + t * step], a[t]);
 
-// ERF computes the error function to within 2 units in the last place. Up to
-// 0.92 it is a polynomial in x*x, above that 1 - exp(polynomial in |x|). From 4
-// on the result rounds to 1. The last elements go through a buffer, so that a
-// result never depends on the position.
-#define ERF(LANES)                                                             \
-  for (int64_t i = 0; i < n; i += LANES) {                                     \
-    float buf[LANES] = {0};                                                    \
-    int64_t m = n - i < LANES ? n - i : LANES;                                 \
-    const float *from = x + i;                                                 \
-    if (m < LANES) {                                                           \
+// ERF computes the error function of the vectors v0, v1, ... as r0, r1, ... to
+// within a unit in the last place (two without fused operations). Up to 0.92 it is
+// a polynomial in v*v (p), above that 1 - exp(q) with q a polynomial in |v|. From
+// 4 on the result rounds to 1.
+//
+// Nearly every operation needs the result of the one before. With two vectors at a
+// time a CPU that does not look far ahead has something to do while it waits: a
+// quarter less time on a Celeron. With AVX2 it takes 40% more, so there it is one.
+// EACH(F) is F(0) or F(0) F(1), and VECTORS how many that is.
+#define ERF_A(i) VEC t##i = MIN(DUP(4.0f), ABS(v##i));
+#define ERF_B(i) VEC s##i = MUL(v##i, v##i);
+#define ERF_C(i) VEC p##i = MADD(DUP(4.99119423e-3f), s##i, DUP(-5.96761703e-4f));
+#define ERF_D(i) VEC q##i = MADD(DUP(3.83197126e-4f), t##i, DUP(-1.72853470e-5f));
+#define ERF_E(i) VEC u##i = MADD(DUP(2.42546219e-2f), t##i, DUP(-3.88396438e-3f));
+#define ERF_F(i) p##i = MADD(DUP(-2.67681349e-2f), p##i, s##i);
+#define ERF_G(i) q##i = MADD(u##i, q##i, MUL(t##i, t##i));
+#define ERF_H(i) p##i = MADD(DUP(1.12819925e-1f), p##i, s##i);
+#define ERF_I(i) q##i = MADD(DUP(-1.06777877e-1f), q##i, t##i);
+#define ERF_J(i) p##i = MADD(DUP(-3.76125336e-1f), p##i, s##i);
+#define ERF_K(i) q##i = MADD(DUP(-6.34846687e-1f), q##i, t##i);
+#define ERF_L(i) p##i = MADD(DUP(1.28379166e-1f), p##i, s##i);
+#define ERF_M(i) q##i = MADD(DUP(-1.28717512e-1f), q##i, t##i);
+#define ERF_N(i) p##i = MADD(v##i, p##i, v##i);
+#define ERF_O(i) q##i = MADD(SUB(DUP(0.0f), t##i), q##i, t##i);
+#define ERF_P(i) IVEC k##i = ROUND(MUL(q##i, DUP(1.442695f)));
+#define ERF_Q(i) VEC f##i = MADD(q##i, FLOAT(k##i), DUP(-6.93145752e-1f));
+#define ERF_R(i) f##i = MADD(f##i, FLOAT(k##i), DUP(-1.42860677e-6f));
+#define ERF_S(i) VEC e##i = MADD(DUP(8.37312452e-3f), f##i, DUP(1.37805939e-3f));
+#define ERF_T(i) e##i = MADD(DUP(4.16695364e-2f), e##i, f##i);
+#define ERF_U(i) e##i = MADD(DUP(1.66664720e-1f), e##i, f##i);
+#define ERF_V(i) e##i = MADD(DUP(4.99999851e-1f), e##i, f##i);
+#define ERF_W(i) e##i = MADD(DUP(1.0f), e##i, f##i);
+#define ERF_X(i) e##i = MADD(DUP(1.0f), e##i, f##i);
+#define ERF_Y(i) e##i = WITH_SIGN(SUB(DUP(1.0f), MUL(e##i, POW2(k##i))), v##i);
+#define ERF_Z(i) VEC r##i = IF_GT(t##i, DUP(0.927734375f), e##i, p##i);
+#define ERF                                                                    \
+  EACH(ERF_A) EACH(ERF_B) EACH(ERF_C) EACH(ERF_D) EACH(ERF_E) \
+  EACH(ERF_F) EACH(ERF_G) EACH(ERF_H) EACH(ERF_I) EACH(ERF_J) \
+  EACH(ERF_K) EACH(ERF_L) EACH(ERF_M) EACH(ERF_N) EACH(ERF_O) \
+  EACH(ERF_P) EACH(ERF_Q) EACH(ERF_R) EACH(ERF_S) EACH(ERF_T) \
+  EACH(ERF_U) EACH(ERF_V) EACH(ERF_W) EACH(ERF_X) EACH(ERF_Y) \
+  EACH(ERF_Z)
+
+// MAP runs BODY with the next elements of x in v0, v1, ... and stores the r0, r1,
+// ... it sets. The last elements go through a buffer, so that a result never
+// depends on the position.
+#define MAP(LANES, BODY)                                                       \
+  for (int64_t at = 0; at < n; at += VECTORS * LANES) {                        \
+    enum { lanes = LANES, all = VECTORS * LANES };                             \
+    float buf[all] = {0};                                                      \
+    const int64_t m = n - at;                                                  \
+    const float *from = x + at;                                                \
+    float *to = out + at;                                                      \
+    if (m < all) {                                                             \
       for (int64_t j = 0; j < m; j++) buf[j] = from[j];                        \
-      from = buf;                                                              \
+      from = to = buf;                                                         \
     }                                                                          \
-    VEC v = LD(from), t = MIN(DUP(4.0f), ABS(v)), s = MUL(v, v);               \
-    VEC p = MADD(DUP(4.99119423e-3f), s, DUP(-5.96761703e-4f));                \
-    p = MADD(DUP(-2.67681349e-2f), p, s);                                      \
-    p = MADD(DUP(1.12819925e-1f), p, s);                                       \
-    p = MADD(DUP(-3.76125336e-1f), p, s);                                      \
-    p = MADD(DUP(1.28379166e-1f), p, s);                                       \
-    VEC small = MADD(v, p, v);                                                 \
-    VEC q = MADD(DUP(3.83197126e-4f), t, DUP(-1.72853470e-5f));                \
-    VEC u = MADD(DUP(2.42546219e-2f), t, DUP(-3.88396438e-3f));                \
-    q = MADD(u, q, MUL(t, t));                                                 \
-    q = MADD(DUP(-1.06777877e-1f), q, t);                                      \
-    q = MADD(DUP(-6.34846687e-1f), q, t);                                      \
-    q = MADD(DUP(-1.28717512e-1f), q, t);                                      \
-    q = MADD(SUB(DUP(0.0f), t), q, t);                                         \
-    /* exp(q), as 2^k * exp(f) */                                              \
-    IVEC k = ROUND(MUL(q, DUP(1.442695f)));                                    \
-    VEC f = MADD(q, FLOAT(k), DUP(-6.93145752e-1f));                           \
-    f = MADD(f, FLOAT(k), DUP(-1.42860677e-6f));                               \
-    VEC e = MADD(DUP(8.37312452e-3f), f, DUP(1.37805939e-3f));                 \
-    e = MADD(DUP(4.16695364e-2f), e, f);                                       \
-    e = MADD(DUP(1.66664720e-1f), e, f);                                       \
-    e = MADD(DUP(4.99999851e-1f), e, f);                                       \
-    e = MADD(DUP(1.0f), e, f);                                                 \
-    e = MADD(DUP(1.0f), e, f);                                                 \
-    VEC large = WITH_SIGN(SUB(DUP(1.0f), MUL(e, POW2(k))), v);                 \
-    VEC r = IF_GT(t, DUP(0.927734375f), large, small);                         \
-    if (m == LANES) {                                                          \
-      ST(out + i, r);                                                          \
-    } else {                                                                   \
-      ST(buf, r);                                                              \
-      for (int64_t j = 0; j < m; j++) out[i + j] = buf[j];                     \
-    }                                                                          \
+    EACH(MAP_LOAD)                                                             \
+    BODY                                                                       \
+    EACH(MAP_STORE)                                                            \
+    if (m < all)                                                               \
+      for (int64_t j = 0; j < m; j++) out[at + j] = buf[j];                    \
   }
+#define MAP_LOAD(i) VEC v##i = LD(from + i * lanes);
+#define MAP_STORE(i) ST(to + i * lanes, r##i);
+
+#define GELU EACH(GELU_BEFORE) ERF EACH(GELU_AFTER)
+#define GELU_BEFORE(i) const VEC x##i = v##i; v##i = MUL(v##i, DUP(0.707106781f));
+#define GELU_AFTER(i) r##i = MUL(MUL(x##i, ADD(r##i, DUP(1.0f))), DUP(0.5f));
 
 // The compiler vectorizes these.
 #define BINARY_LOOPS(OP)                                                       \
@@ -141,6 +164,8 @@ void kernel_binary(BINARY_ARGS) { BINARY }
 
 #include <arm_neon.h>
 
+#define VECTORS 2
+#define EACH(F) F(0) F(1)
 #define VEC float32x4_t
 #define LD vld1q_f32
 #define ST vst1q_f32
@@ -149,6 +174,7 @@ void kernel_binary(BINARY_ARGS) { BINARY }
 #define WIDTH 8
 #define IVEC int32x4_t
 #define MUL vmulq_f32
+#define ADD vaddq_f32
 #define SUB vsubq_f32
 #define ABS vabsq_f32
 #define MIN vminq_f32
@@ -158,7 +184,8 @@ void kernel_binary(BINARY_ARGS) { BINARY }
 #define WITH_SIGN(x, s) vbslq_f32(vdupq_n_u32(0x80000000), s, x)
 #define IF_GT(a, b, x, y) vbslq_f32(vcgtq_f32(a, b), x, y)
 
-void kernel_erf(float *out, const float *x, int64_t n) { ERF(4) }
+void kernel_erf(float *out, const float *x, int64_t n) { MAP(4, ERF) }
+void kernel_gelu(float *out, const float *x, int64_t n) { MAP(4, GELU) }
 
 #if !defined(__clang__) && __GNUC__ < 5
 // GCC 4.8, which builds some arm64 releases, gets each weight to the vector
@@ -187,6 +214,8 @@ void kernel_row(float *y, const float *x, const float *a, int64_t step,
 #include <immintrin.h>
 
 // SSE2 is part of amd64, so this one runs everywhere.
+#define VECTORS 2
+#define EACH(F) F(0) F(1)
 #define VEC __m128
 #define LD _mm_loadu_ps
 #define ST _mm_storeu_ps
@@ -195,6 +224,7 @@ void kernel_row(float *y, const float *x, const float *a, int64_t step,
 #define WIDTH 8
 #define IVEC __m128i
 #define MUL _mm_mul_ps
+#define ADD _mm_add_ps
 #define SUB _mm_sub_ps
 #define ABS(x) _mm_andnot_ps(_mm_set1_ps(-0.0f), x)
 #define MIN _mm_min_ps // the second one if either is NaN
@@ -208,7 +238,8 @@ static inline __m128 sse2_select(__m128 m, __m128 x, __m128 y) {
   return _mm_or_ps(_mm_and_ps(m, x), _mm_andnot_ps(m, y));
 }
 
-void kernel_erf(float *out, const float *x, int64_t n) { ERF(4) }
+void kernel_erf(float *out, const float *x, int64_t n) { MAP(4, ERF) }
+void kernel_gelu(float *out, const float *x, int64_t n) { MAP(4, GELU) }
 
 void kernel_sse2_4x8(KERNEL_ARGS) {
   TILE(ROWS4, 4, 4)
@@ -221,6 +252,8 @@ void kernel_row(float *y, const float *x, const float *a, int64_t step,
   ROW(MADD1)
 }
 
+#undef VECTORS
+#undef EACH
 #undef VEC
 #undef LD
 #undef ST
@@ -229,6 +262,7 @@ void kernel_row(float *y, const float *x, const float *a, int64_t step,
 #undef WIDTH
 #undef IVEC
 #undef MUL
+#undef ADD
 #undef SUB
 #undef ABS
 #undef MIN
@@ -237,6 +271,8 @@ void kernel_row(float *y, const float *x, const float *a, int64_t step,
 #undef POW2
 #undef WITH_SIGN
 #undef IF_GT
+#define VECTORS 1
+#define EACH(F) F(0)
 #define VEC __m256
 #define LD _mm256_loadu_ps
 #define ST _mm256_storeu_ps
@@ -245,6 +281,7 @@ void kernel_row(float *y, const float *x, const float *a, int64_t step,
 #define WIDTH 16
 #define IVEC __m256i
 #define MUL _mm256_mul_ps
+#define ADD _mm256_add_ps
 #define SUB _mm256_sub_ps
 #define ABS(x) _mm256_andnot_ps(_mm256_set1_ps(-0.0f), x)
 #define MIN _mm256_min_ps
@@ -266,19 +303,24 @@ static void avx2_6x16(KERNEL_ARGS) {
 }
 
 __attribute__((target("avx2,fma")))
-static void avx2_erf(float *out, const float *x, int64_t n) { ERF(8) }
+static void avx2_erf(float *out, const float *x, int64_t n) { MAP(8, ERF) }
+
+__attribute__((target("avx2,fma")))
+static void avx2_gelu(float *out, const float *x, int64_t n) { MAP(8, GELU) }
 
 __attribute__((target("avx2")))
 static void avx2_binary(BINARY_ARGS) { BINARY }
 
 kernel_fn kernel_avx2_6x16(void) { return avx2_6x16; }
 kernel_erf_fn kernel_avx2_erf(void) { return avx2_erf; }
+kernel_erf_fn kernel_avx2_gelu(void) { return avx2_gelu; }
 kernel_binary_fn kernel_avx2_binary(void) { return avx2_binary; }
 
 #else
 
 kernel_fn kernel_avx2_6x16(void) { return NULL; }
 kernel_erf_fn kernel_avx2_erf(void) { return NULL; }
+kernel_erf_fn kernel_avx2_gelu(void) { return NULL; }
 kernel_binary_fn kernel_avx2_binary(void) { return NULL; }
 
 #endif

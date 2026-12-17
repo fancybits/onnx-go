@@ -15,6 +15,19 @@ func erfGo[T Float](out, x []T) {
 	}
 }
 
+// Gelu sets out to x * (erf(x/sqrt(2)) + 1) / 2, element by element, with up to the
+// given number of threads.
+func Gelu[T Float](threads int, out, x []T) {
+	t := bestTile[T]()
+	Elementwise(threads, len(x), func(from, to int) { t.gelu(out[from:to], x[from:to]) })
+}
+
+func geluGo[T Float](out, x []T) {
+	for i, v := range x {
+		out[i] = v * (T(math.Erf(float64(v*(1/math.Sqrt2)))) + 1) * 0.5
+	}
+}
+
 // Binary is an operation on two numbers.
 type Binary byte
 
