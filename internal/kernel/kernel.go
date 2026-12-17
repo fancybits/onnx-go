@@ -19,6 +19,8 @@ type Float interface{ float32 | float64 }
 type tile[T Float] struct {
 	name string
 	m, n int
+	// wide, if there is one, is faster for enough outputs and terms; see tileFor.
+	wide *tile[T]
 	// run computes panels*m rows of n sums, row elements apart in out:
 	// out[p*m+i][j] = bias[p*m+i] + the sum over t of w[p][t][i] * x[t][j].
 	// The panels of w are stride apart. Without a bias the sums are added to
@@ -55,6 +57,17 @@ func bestTile[T Float]() tile[T] {
 		return t
 	}
 	return any(tile64).(tile[T])
+}
+
+// tileFor returns the version to use for sums over k terms. A wide one takes more
+// preparation, which has to be shared by many outputs, and needs them to fill its
+// panels.
+func tileFor[T Float](outputs, k int) tile[T] {
+	t := bestTile[T]()
+	if t.wide != nil && k >= 64 && outputs >= 32 && outputs%t.wide.m == 0 {
+		return *t.wide
+	}
+	return t
 }
 
 func rowGo[T Float](y, x, a []T, step int) {
@@ -169,7 +182,7 @@ type MatMul[T Float] struct {
 
 // NewMatMul prepares products with w, which is (k, n).
 func NewMatMul[T Float](w []T, k, n int) *MatMul[T] {
-	return &MatMul[T]{w: pack(bestTile[T](), w, n, 1, k, n, nil)}
+	return &MatMul[T]{w: pack(tileFor[T](n, k), w, n, 1, k, n, nil)}
 }
 
 // Run sets out, which is (m, n), to the product of a, which is (m, k), and the
