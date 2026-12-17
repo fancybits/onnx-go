@@ -53,6 +53,15 @@ func denseValue(v gorgonia.Value) (*tensor.Dense, error) {
 	return nil, fmt.Errorf("expected a dense tensor, got %T", v)
 }
 
+// reuse returns prealloc, which the VM passes to UsePreallocDo, if it is a tensor
+// of this shape and type, and a new one if not. What is in it is undefined.
+func reuse(prealloc gorgonia.Value, shape tensor.Shape, dt tensor.Dtype) *tensor.Dense {
+	if t, ok := prealloc.(*tensor.Dense); ok && !t.RequiresIterator() && t.Dtype() == dt && sameDims(t.Shape(), shape) {
+		return t
+	}
+	return tensor.New(tensor.WithShape(shape.Clone()...), tensor.Of(dt))
+}
+
 // setConstant makes n a compile-time constant holding t.
 func (n *Node) setConstant(g *Graph, t tensor.Tensor, name string) {
 	n.t = t

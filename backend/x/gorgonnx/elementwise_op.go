@@ -35,30 +35,16 @@ func (e *elementwiseOp) InferShape(inputs ...gorgonia.DimSizer) (tensor.Shape, e
 }
 
 func (e *elementwiseOp) Do(inputs ...gorgonia.Value) (gorgonia.Value, error) {
-	x, err := denseValue(inputs[0])
-	if err != nil {
-		return nil, fmt.Errorf("%v: %w", e, err)
-	}
-	return e.run(tensor.New(tensor.WithShape(x.Shape().Clone()...), tensor.Of(x.Dtype())), x)
+	return e.UsePreallocDo(nil, inputs...)
 }
 
 // UsePreallocDo lets the VM reuse the memory of the previous run.
 func (e *elementwiseOp) UsePreallocDo(prealloc gorgonia.Value, inputs ...gorgonia.Value) (gorgonia.Value, error) {
-	out, ok := prealloc.(*tensor.Dense)
-	if !ok || out.RequiresIterator() {
-		return e.Do(inputs...)
-	}
 	x, err := denseValue(inputs[0])
 	if err != nil {
 		return nil, fmt.Errorf("%v: %w", e, err)
 	}
-	if out.Dtype() != x.Dtype() || !sameDims(out.Shape(), x.Shape()) {
-		return e.Do(x)
-	}
-	return e.run(out, x)
-}
-
-func (e *elementwiseOp) run(out, x *tensor.Dense) (gorgonia.Value, error) {
+	out := reuse(prealloc, x.Shape(), x.Dtype())
 	if err := e.fill(out, x); err != nil {
 		return nil, fmt.Errorf("%v: %w", e, err)
 	}

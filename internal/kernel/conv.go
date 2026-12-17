@@ -1,0 +1,170 @@
+package kernel
+
+// Shape describes a two-dimensional convolution: the dimensions of its input
+// (N, C, H, W), its filter (Out, C/Group, KH, KW) and its output
+// (N, Out, OH, OW). The output decides how much padding there is at the end.
+type Shape struct {
+	N, C, H, W           int
+	Out, KH, KW          int
+	OH, OW               int
+	Group                int
+	PadH, PadW           int // at the beginning
+	StrideH, StrideW     int
+	DilationH, DilationW int
+}
+
+// Conv is a convolution with a filter and bias that stay the same.
+type Conv[T Float] struct {
+	Shape
+	tile         tile[T]
+	filter, bias []T
+	groups       []*weights[T] // nil if the convolution is depthwise
+	s            scratch[T]
+}
+
+// NewConv prepares a convolution. bias has an element per output channel, or is
+// nil.
+func NewConv[T Float](s Shape, filter, bias []T) *Conv[T] {
+	return newConv(bestTile[T](), s, filter, bias)
+}
+
+func newConv[T Float](t tile[T], s Shape, filter, bias []T) *Conv[T] {
+	c := &Conv[T]{Shape: s, tile: t, filter: filter, bias: bias}
+	if s.Out == s.Group {
+		// One output channel per group leaves nothing to share the gathered
+		// inputs, so they are used where they are.
+		return c
+	}
+	out, k := s.Out/s.Group, s.C/s.Group*s.KH*s.KW
+	for g := 0; g < s.Group; g++ {
+		var b []T
+		if bias != nil {
+			b = bias[g*out : (g+1)*out]
+		}
+		c.groups = append(c.groups, pack(t, filter[g*out*k:], out, k, k, 1, b))
+	}
+	return c
+}
+
+// Run computes the convolution of x into out.
+func (c *Conv[T]) Run(out, x []T) {
+	if len(out) == 0 {
+		return
+	}
+	in, res := c.C/c.Group*c.H*c.W, c.Out/c.Group*c.OH*c.OW
+	for i := 0; i < c.N*c.Group; i++ {
+		g := i % c.Group
+		if c.groups != nil {
+			c.dense(c.groups[g], out[i*res:(i+1)*res], x[i*in:(i+1)*in])
+			continue
+		}
+		var bias T
+		if c.bias != nil {
+			bias = c.bias[g]
+		}
+		c.single(out[i*res:(i+1)*res], x[i*in:(i+1)*in], c.filter[g*len(c.filter)/c.Group:], bias)
+	}
+}
+
+// single computes one output channel.
+func (c *Conv[T]) single(out, x, filter []T, bias T) {
+	for i := range out {
+		out[i] = bias
+	}
+	// The part of a row of x that the filter passes over, padding included.
+	// With a stride only the elements that are needed, one run per column of
+	// the filter.
+	step, length := c.DilationW, c.OW+(c.KW-1)*c.DilationW
+	if c.StrideW > 1 {
+		step, length = c.OW, c.OW*c.KW
+	}
+	if cap(c.s.x) < length {
+		c.s.x = make([]T, length)
+	}
+	line := c.s.x[:length]
+	for plane := 0; plane < c.C/c.Group; plane++ {
+		for oy := 0; oy < c.OH; oy++ {
+			for ky := 0; ky < c.KH; ky++ {
+				iy := oy*c.StrideH + ky*c.DilationH - c.PadH
+				if iy < 0 || iy >= c.H {
+					continue
+				}
+				src := x[(plane*c.H+iy)*c.W:][:c.W]
+				if c.StrideW == 1 {
+					pick(line, src, -c.PadW, 1)
+				} else {
+					for kx := 0; kx < c.KW; kx++ {
+						pick(line[kx*c.OW:][:c.OW], src, kx*c.DilationW-c.PadW, c.StrideW)
+					}
+				}
+				c.tile.row(out[oy*c.OW:][:c.OW], line, filter[(plane*c.KH+ky)*c.KW:][:c.KW], step)
+			}
+		}
+	}
+}
+
+// pick sets dst to every stride-th element of src from start on, and to 0
+// where that is outside of src.
+func pick[T Float](dst, src []T, start, stride int) {
+	if stride == 1 && start >= 0 && start+len(dst) <= len(src) {
+		copy(dst, src[start:])
+		return
+	}
+	for i := range dst {
+		dst[i] = 0
+		if at := start + i*stride; at >= 0 && at < len(src) {
+			dst[i] = src[at]
+		}
+	}
+}
+
+// dense computes the output channels of w, each from all input channels in x.
+func (c *Conv[T]) dense(w *weights[T], out, x []T) {
+	c.s.grow(w)
+	n, plane := w.tile.n, c.OH*c.OW
+	for oy := 0; oy < c.OH; oy++ {
+		for ox := 0; ox < c.OW; ox += n {
+			c.gather(x, oy, ox, n)
+			at, cols, direct := oy*c.OW+ox, c.OW-ox, 0
+			if cols >= n {
+				cols = n
+				// The panels that are full go right where they belong.
+				direct = w.outputs / w.tile.m
+				w.sum(out[at:], plane, c.s.x, 0, direct)
+			}
+			w.sum(c.s.acc, n, c.s.x, direct, w.panels)
+			for o := direct * w.tile.m; o < w.outputs; o++ {
+				copy(out[o*plane+at:][:cols], c.s.acc[(o-direct*w.tile.m)*n:])
+			}
+		}
+	}
+}
+
+// gather collects, for the n outputs from (oy, ox) on, the inputs under every
+// element of the filter. What lies outside of x is 0.
+func (c *Conv[T]) gather(x []T, oy, ox, n int) {
+	planes := c.C / c.Group
+	y0, x0 := oy*c.StrideH-c.PadH, ox*c.StrideW-c.PadW
+	if c.StrideW == 1 && y0 >= 0 && y0+(c.KH-1)*c.DilationH < c.H && x0 >= 0 && x0+(c.KW-1)*c.DilationW+n <= c.W {
+		c.tile.gather(c.s.x, x[y0*c.W+x0:], grid{planes, c.H * c.W, c.KH, c.DilationH * c.W, c.KW, c.DilationW}, n)
+		return
+	}
+	dst := c.s.x
+	for plane := 0; plane < planes; plane++ {
+		for ky := 0; ky < c.KH; ky++ {
+			to := dst[:c.KW*n]
+			dst = dst[c.KW*n:]
+			iy := y0 + ky*c.DilationH
+			if iy < 0 || iy >= c.H {
+				for i := range to {
+					to[i] = 0
+				}
+				continue
+			}
+			src := x[(plane*c.H+iy)*c.W:][:c.W]
+			for kx := 0; kx < c.KW; kx++ {
+				pick(to[kx*n:][:n], src, x0+kx*c.DilationW, c.StrideW)
+			}
+		}
+	}
+}

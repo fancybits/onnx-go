@@ -7,8 +7,8 @@ import (
 
 	"github.com/chewxy/hm"
 	"github.com/owulveryck/onnx-go"
+	"github.com/owulveryck/onnx-go/internal/kernel"
 	"gorgonia.org/gorgonia"
-	nnops "gorgonia.org/gorgonia/ops/nn"
 	"gorgonia.org/tensor"
 )
 
@@ -21,9 +21,13 @@ func newConv() operator {
 }
 
 // conv to be compatible with:
-//    https://github.com/onnx/onnx/blob/master/docs/Operators.md#Conv
+//
+//	https://github.com/onnx/onnx/blob/master/docs/Operators.md#Conv
+//
 // and
-//    https://godoc.org/gorgonia.org/gorgonia#Conv2d
+//
+//	https://godoc.org/gorgonia.org/gorgonia#Conv2d
+//
 // test with go test -run=TestONNX/Conv
 type conv struct {
 	window
@@ -88,218 +92,146 @@ func (c *conv) apply(g *Graph, ns ...*Node) error {
 			return &errOp{"conv", err}
 		}
 	}
-	// Gorgonia pads both sides by the same amount.
-	if w.begin[0] != w.end[0] || w.begin[1] != w.end[1] {
-		if x, err = gorgonia.ApplyOp(&padPlanesOp{begin: w.begin, end: w.end}, x); err != nil {
-			return &errOp{"conv", err}
-		}
-		w.begin = []int{0, 0}
-	}
 
-	var convN *gorgonia.Node
-
-	if c.group > 1 {
-		// Grouped convolution: split input and filter, apply conv per group, concatenate
-		convN, err = c.applyGroupedConv(&w, x, filter)
-		if err != nil {
-			return &errOp{"conv", err}
-		}
-	} else {
-		// Standard convolution
-		convN, err = nnops.Conv2d(
-			x,
-			filter,
-			w.kernel,
-			w.begin,
-			w.stride,
-			w.dilation)
-		if err != nil {
-			return &errOp{"conv", err}
-		}
-	}
-
+	op := &convOp{window: w, group: c.group, constant: true}
+	inputs := []*gorgonia.Node{x, filter}
 	if len(children) == 3 {
-		b, err := gorgonia.Reshape(children[2].gorgoniaNode, []int{1, children[2].gorgoniaNode.Shape()[0], 1, 1})
-		if err != nil {
-			return &errOp{
-				"conv",
-				err,
-			}
-		}
-		convA, ba, err := gorgonia.Broadcast(convN, b, gorgonia.NewBroadcastPattern(nil, []byte{0, 2, 3}))
-		if err != nil {
-			return &errOp{
-				"conv",
-				err,
-			}
-		}
-		convN, err = gorgonia.Add(convA, ba)
-		if err != nil {
-			return &errOp{
-				"conv",
-				err,
-			}
-		}
+		inputs = append(inputs, children[2].gorgoniaNode)
+		op.bias = true
+	}
+	for _, child := range children[1:] {
+		op.constant = op.constant && isConstNode(child)
+	}
+	out, err := gorgonia.ApplyOp(op, inputs...)
+	if err != nil {
+		return &errOp{"conv", err}
 	}
 	if oneD {
-		out := convN.Shape()
-		if convN, err = gorgonia.Reshape(convN, tensor.Shape{out[0], out[1], out[3]}); err != nil {
+		s := out.Shape()
+		if out, err = gorgonia.Reshape(out, tensor.Shape{s[0], s[1], s[3]}); err != nil {
 			return &errOp{"conv", err}
 		}
 	}
-	n.gorgoniaNode = convN
+	n.gorgoniaNode = out
 	return nil
 }
 
-// applyGroupedConv implements grouped convolution by splitting input and filter,
-// applying separate convolutions per group, and concatenating the results.
-// This handles depthwise convolutions (group == in_channels) and general grouped convolutions.
-func (c *conv) applyGroupedConv(w *window, input, filter *gorgonia.Node) (*gorgonia.Node, error) {
-	inputShape := input.Shape()
-	filterShape := filter.Shape()
-
-	if inputShape.Dims() != 4 {
-		return nil, fmt.Errorf("grouped conv: input should be 4D, got %dD (shape=%v)", inputShape.Dims(), inputShape)
-	}
-	if filterShape.Dims() != 4 {
-		return nil, fmt.Errorf("grouped conv: filter should be 4D, got %dD (shape=%v)", filterShape.Dims(), filterShape)
-	}
-
-	// Input shape: (N, C_in, H, W)
-	// Filter shape: (C_out, C_in/group, Kh, Kw)
-	inChannels := inputShape[1]
-	outChannels := filterShape[0]
-	channelsPerGroupIn := inChannels / c.group
-	channelsPerGroupOut := outChannels / c.group
-
-	// Validate dimensions
-	if inChannels%c.group != 0 {
-		return nil, errors.New("Conv: input channels must be divisible by group")
-	}
-	if outChannels%c.group != 0 {
-		return nil, errors.New("Conv: output channels must be divisible by group")
-	}
-
-	groupOutputs := make([]*gorgonia.Node, c.group)
-
-	for grp := 0; grp < c.group; grp++ {
-		// Slice input channels for this group
-		inStart := grp * channelsPerGroupIn
-		inEnd := inStart + channelsPerGroupIn
-
-		inputSlice, err := sliceAxis(input, 1, inStart, inEnd)
-		if err != nil {
-			return nil, fmt.Errorf("slicing input: %w", err)
-		}
-
-		// Slice filter for this group
-		outStart := grp * channelsPerGroupOut
-		outEnd := outStart + channelsPerGroupOut
-
-		filterSlice, err := sliceAxis(filter, 0, outStart, outEnd)
-		if err != nil {
-			return nil, fmt.Errorf("slicing filter: %w", err)
-		}
-
-		// Apply convolution for this group
-		groupConv, err := nnops.Conv2d(
-			inputSlice,
-			filterSlice,
-			w.kernel,
-			w.begin,
-			w.stride,
-			w.dilation)
-		if err != nil {
-			return nil, fmt.Errorf("group %d: inputSlice=%v, filterSlice=%v, kernelShape=%v: %w",
-				grp, inputSlice.Shape(), filterSlice.Shape(), w.kernel, err)
-		}
-
-		groupOutputs[grp] = groupConv
-	}
-
-	// Concatenate all group outputs along channel axis
-	result, err := gorgonia.Concat(1, groupOutputs...)
-	if err != nil {
-		return nil, err
-	}
-
-	return result, nil
-}
-
-// sliceAxis takes elements start to end of one dimension and keeps the others,
-// also where gorgonia.Slice drops the dimension for being 1 long.
-func sliceAxis(x *gorgonia.Node, axis, start, end int) (*gorgonia.Node, error) {
-	shape := x.Shape().Clone()
-	shape[axis] = end - start
-	if shape.TotalSize() == 1 {
-		// gorgonia.Slice fails when it arrives at a scalar.
-		return gorgonia.ApplyOp(&sliceOp{
-			starts: []int64{int64(start)},
-			ends:   []int64{int64(end)},
-			axes:   []int64{int64(axis)},
-			steps:  []int64{1},
-		}, x)
-	}
-	slices := make([]tensor.Slice, len(shape))
-	slices[axis] = tensor.S(start, end)
-	sliced, err := gorgonia.Slice(x, slices...)
-	if err != nil || sameDims(sliced.Shape(), shape) {
-		return sliced, err
-	}
-	return gorgonia.Reshape(sliced, shape)
-}
-
-// padPlanesOp surrounds the last two dimensions of a 4-D tensor with zeros.
-type padPlanesOp struct {
+// convOp convolves x (N, C, H, W) with a filter (Out, C/group, KH, KW) and adds
+// a bias (Out) if it has one.
+type convOp struct {
 	pureOp
-	begin, end []int
+	window
+	group    int
+	bias     bool
+	constant bool // the filter and the bias are the same in every run
+
+	conv32 *kernel.Conv[float32]
+	conv64 *kernel.Conv[float64]
 }
 
-func (p *padPlanesOp) Arity() int { return 1 }
-
-func (p *padPlanesOp) Type() hm.Type {
-	t := gorgonia.TensorType{Dims: 4, Of: hm.TypeVariable('a')}
-	return hm.NewFnType(t, t)
-}
-
-func (p *padPlanesOp) InferShape(inputs ...gorgonia.DimSizer) (tensor.Shape, error) {
-	in, ok := inputs[0].(tensor.Shape)
-	if !ok || len(in) != 4 {
-		return nil, fmt.Errorf("%v: unexpected input shape %v", p, inputs[0])
+func (c *convOp) Arity() int {
+	if c.bias {
+		return 3
 	}
-	return tensor.Shape{in[0], in[1], p.begin[0] + in[2] + p.end[0], p.begin[1] + in[3] + p.end[1]}, nil
+	return 2
 }
 
-func (p *padPlanesOp) Do(inputs ...gorgonia.Value) (gorgonia.Value, error) {
-	x, err := denseValue(inputs[0])
-	if err != nil {
-		return nil, fmt.Errorf("%v: %w", p, err)
+func (c *convOp) Type() hm.Type {
+	a := hm.TypeVariable('a')
+	t := gorgonia.TensorType{Dims: 4, Of: a}
+	if c.bias {
+		return hm.NewFnType(t, t, gorgonia.TensorType{Dims: 1, Of: a}, t)
 	}
-	shape, err := p.InferShape(x.Shape())
+	return hm.NewFnType(t, t, t)
+}
+
+func (c *convOp) InferShape(inputs ...gorgonia.DimSizer) (tensor.Shape, error) {
+	shapes := make([]tensor.Shape, len(inputs))
+	for i, in := range inputs {
+		var ok bool
+		if shapes[i], ok = in.(tensor.Shape); !ok {
+			return nil, fmt.Errorf("%v: unexpected input shape %v", c, in)
+		}
+	}
+	s, err := c.shape(shapes...)
 	if err != nil {
 		return nil, err
 	}
-	out := tensor.New(tensor.WithShape(shape...), tensor.Of(x.Dtype()))
-	switch x.Dtype() {
+	return tensor.Shape{s.N, s.Out, s.OH, s.OW}, nil
+}
+
+// shape checks that the inputs fit together and works out the output.
+func (c *convOp) shape(inputs ...tensor.Shape) (kernel.Shape, error) {
+	x, f := inputs[0], inputs[1]
+	s := kernel.Shape{
+		N: x[0], C: x[1], H: x[2], W: x[3],
+		Out: f[0], KH: f[2], KW: f[3],
+		Group: c.group,
+		PadH:  c.begin[0], PadW: c.begin[1],
+		StrideH: c.stride[0], StrideW: c.stride[1],
+		DilationH: c.dilation[0], DilationW: c.dilation[1],
+	}
+	if f[2] != c.kernel[0] || f[3] != c.kernel[1] {
+		return s, fmt.Errorf("a filter of shape %v does not have a kernel of %v", f, c.kernel)
+	}
+	if s.C%s.Group != 0 || s.Out%s.Group != 0 || f[1] != s.C/s.Group {
+		return s, fmt.Errorf("a filter of shape %v does not go with an input of shape %v in %d groups", f, x, s.Group)
+	}
+	if c.bias && inputs[2].TotalSize() != s.Out {
+		return s, fmt.Errorf("a bias of shape %v does not go with %d output channels", inputs[2], s.Out)
+	}
+	h, w := s.H+c.begin[0]+c.end[0]-c.extent(0), s.W+c.begin[1]+c.end[1]-c.extent(1)
+	if h < 0 || w < 0 {
+		return s, fmt.Errorf("a filter of shape %v with dilations %v is larger than the padded input of shape %v", f, c.dilation, x)
+	}
+	s.OH, s.OW = h/s.StrideH+1, w/s.StrideW+1
+	return s, nil
+}
+
+func (c *convOp) Do(inputs ...gorgonia.Value) (gorgonia.Value, error) {
+	return c.UsePreallocDo(nil, inputs...)
+}
+
+// UsePreallocDo lets the VM reuse the memory of the previous run.
+func (c *convOp) UsePreallocDo(prealloc gorgonia.Value, inputs ...gorgonia.Value) (gorgonia.Value, error) {
+	in, shapes := make([]*tensor.Dense, len(inputs)), make([]tensor.Shape, len(inputs))
+	for i, v := range inputs {
+		var err error
+		if in[i], err = denseValue(v); err != nil {
+			return nil, fmt.Errorf("%v: %w", c, err)
+		}
+		shapes[i] = in[i].Shape()
+	}
+	s, err := c.shape(shapes...)
+	if err != nil {
+		return nil, fmt.Errorf("%v: %w", c, err)
+	}
+	out := reuse(prealloc, tensor.Shape{s.N, s.Out, s.OH, s.OW}, in[0].Dtype())
+	switch in[0].Dtype() {
 	case tensor.Float32:
-		padPlanes(out.Float32s(), x.Float32s(), shape, x.Shape(), p.begin)
+		convolve(c, &c.conv32, s, out, in, (*tensor.Dense).Float32s)
 	case tensor.Float64:
-		padPlanes(out.Float64s(), x.Float64s(), shape, x.Shape(), p.begin)
+		convolve(c, &c.conv64, s, out, in, (*tensor.Dense).Float64s)
 	default:
-		return nil, fmt.Errorf("%v: unsupported type %v", p, x.Dtype())
+		return nil, fmt.Errorf("%v: unsupported type %v", c, in[0].Dtype())
 	}
 	return out, nil
 }
 
-func padPlanes[T float32 | float64](dst, src []T, outShape, inShape tensor.Shape, begin []int) {
-	height, width := inShape[2], inShape[3]
-	for row := 0; row < inShape.TotalSize()/width; row++ {
-		plane, y := row/height, row%height
-		at := (plane*outShape[2]+begin[0]+y)*outShape[3] + begin[1]
-		copy(dst[at:at+width], src[row*width:])
+func convolve[T kernel.Float](c *convOp, conv **kernel.Conv[T], s kernel.Shape, out *tensor.Dense, in []*tensor.Dense, data func(*tensor.Dense) []T) {
+	if *conv == nil || !c.constant {
+		var bias []T
+		if c.bias {
+			bias = data(in[2])
+		}
+		*conv = kernel.NewConv(s, data(in[1]), bias)
 	}
+	(*conv).Run(data(out), data(in[0]))
 }
 
-func (p *padPlanesOp) String() string        { return fmt.Sprintf("Pad(%v, %v)", p.begin, p.end) }
-func (p *padPlanesOp) WriteHash(h hash.Hash) { writeString(h, p) }
-func (p *padPlanesOp) Hashcode() uint32      { return hashString(p) }
+func (c *convOp) String() string {
+	return fmt.Sprintf("Conv(kernel %v, pads %v %v, strides %v, dilations %v, group %d, bias %t, constant %t)",
+		c.kernel, c.begin, c.end, c.stride, c.dilation, c.group, c.bias, c.constant)
+}
+func (c *convOp) WriteHash(h hash.Hash) { writeString(h, c) }
+func (c *convOp) Hashcode() uint32      { return hashString(c) }

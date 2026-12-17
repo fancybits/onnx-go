@@ -2,9 +2,9 @@ package gorgonnx
 
 import (
 	"fmt"
-	"math"
 
 	"github.com/owulveryck/onnx-go"
+	"github.com/owulveryck/onnx-go/internal/kernel"
 	"gorgonia.org/gorgonia"
 	"gorgonia.org/tensor"
 )
@@ -33,15 +33,9 @@ func (*erf) apply(g *Graph, ns ...*Node) error {
 func fillErf(out, x *tensor.Dense) error {
 	switch x.Dtype() {
 	case tensor.Float32:
-		dst := out.Float32s()
-		for i, v := range x.Float32s() {
-			dst[i] = float32(math.Erf(float64(v)))
-		}
+		kernel.Erf(out.Float32s(), x.Float32s())
 	case tensor.Float64:
-		dst := out.Float64s()
-		for i, v := range x.Float64s() {
-			dst[i] = math.Erf(v)
-		}
+		kernel.Erf(out.Float64s(), x.Float64s())
 	default:
 		return fmt.Errorf("unsupported type %v", x.Dtype())
 	}

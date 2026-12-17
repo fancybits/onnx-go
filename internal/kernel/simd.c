@@ -1,0 +1,302 @@
+//go:build cgo && (amd64 || arm64)
+
+#include <string.h>
+
+#include "kernel.h"
+
+// Every accumulator of a tile is a variable of its own, and the loops over them
+// are written out. With an array GCC stores the accumulators back to the stack
+// in each iteration, which halves the speed.
+
+#define ROWS4(F) F(0) F(1) F(2) F(3)
+#define ROWS6(F) ROWS4(F) F(4) F(5)
+#define ROWS8(F) ROWS6(F) F(6) F(7)
+
+#define TILE(ROWS, M, LANES)                                                   \
+  for (int64_t p = 0; p < panels; p++, out += M * row) {                       \
+    const float *wp = w + p * stride, *xp = x;                                 \
+    ROWS(DECLARE)                                                              \
+    if (bias) {                                                                \
+      const float *b = bias + p * M;                                           \
+      ROWS(FILL)                                                               \
+    } else {                                                                   \
+      ROWS(LOAD)                                                               \
+    }                                                                          \
+    for (int64_t i = 0; i < k; i++, wp += M, xp += 2 * LANES) {                \
+      VEC x0 = LD(xp), x1 = LD(xp + LANES);                                    \
+      STEPS(ROWS)                                                              \
+    }                                                                          \
+    ROWS(STORE)                                                                \
+  }
+
+#define DECLARE(m) VEC a##m, b##m;
+#define FILL(m) a##m = b##m = DUP(b[m]);
+#define LOAD(m) a##m = LD(out + row * m); b##m = LD(out + row * m + WIDTH / 2);
+#define STORE(m) ST(out + row * m, a##m); ST(out + row * m + WIDTH / 2, b##m);
+#define STEPS(ROWS) ROWS(STEP)
+#define STEP(m) { VEC s = DUP(wp[m]); a##m = MADD(a##m, x0, s); b##m = MADD(b##m, x1, s); }
+
+// ROW computes kernel_row with the vectors above, 16 elements at a time and then
+// 4. The rest goes one by one.
+#define ROW(LANE_MADD)                                                         \
+  int64_t i = 0;                                                               \
+  for (; i + 16 <= n; i += 16) {                                               \
+    VEC y0 = LD(y + i), y1 = LD(y + i + 4), y2 = LD(y + i + 8), y3 = LD(y + i + 12); \
+    for (int64_t t = 0; t < k; t++) {                                          \
+      const float *xt = x + i + t * step;                                      \
+      VEC s = DUP(a[t]);                                                       \
+      y0 = MADD(y0, LD(xt), s);                                                \
+      y1 = MADD(y1, LD(xt + 4), s);                                            \
+      y2 = MADD(y2, LD(xt + 8), s);                                            \
+      y3 = MADD(y3, LD(xt + 12), s);                                           \
+    }                                                                          \
+    ST(y + i, y0); ST(y + i + 4, y1); ST(y + i + 8, y2); ST(y + i + 12, y3);   \
+  }                                                                            \
+  for (; i + 4 <= n; i += 4) {                                                 \
+    VEC y0 = LD(y + i);                                                        \
+    for (int64_t t = 0; t < k; t++) y0 = MADD(y0, LD(x + i + t * step), DUP(a[t])); \
+    ST(y + i, y0);                                                             \
+  }                                                                            \
+  for (; i < n; i++)                                                           \
+    for (int64_t t = 0; t < k; t++) y[i] = LANE_MADD(y[i], x[i + t * step], a[t]);
+
+// ERF computes the error function to within 2 units in the last place. Up to
+// 0.92 it is a polynomial in x*x, above that 1 - exp(polynomial in |x|). From 4
+// on the result rounds to 1. The last elements go through a buffer, so that a
+// result never depends on the position.
+#define ERF(LANES)                                                             \
+  for (int64_t i = 0; i < n; i += LANES) {                                     \
+    float buf[LANES] = {0};                                                    \
+    int64_t m = n - i < LANES ? n - i : LANES;                                 \
+    const float *from = x + i;                                                 \
+    if (m < LANES) {                                                           \
+      for (int64_t j = 0; j < m; j++) buf[j] = from[j];                        \
+      from = buf;                                                              \
+    }                                                                          \
+    VEC v = LD(from), t = MIN(DUP(4.0f), ABS(v)), s = MUL(v, v);               \
+    VEC p = MADD(DUP(4.99119423e-3f), s, DUP(-5.96761703e-4f));                \
+    p = MADD(DUP(-2.67681349e-2f), p, s);                                      \
+    p = MADD(DUP(1.12819925e-1f), p, s);                                       \
+    p = MADD(DUP(-3.76125336e-1f), p, s);                                      \
+    p = MADD(DUP(1.28379166e-1f), p, s);                                       \
+    VEC small = MADD(v, p, v);                                                 \
+    VEC q = MADD(DUP(3.83197126e-4f), t, DUP(-1.72853470e-5f));                \
+    VEC u = MADD(DUP(2.42546219e-2f), t, DUP(-3.88396438e-3f));                \
+    q = MADD(u, q, MUL(t, t));                                                 \
+    q = MADD(DUP(-1.06777877e-1f), q, t);                                      \
+    q = MADD(DUP(-6.34846687e-1f), q, t);                                      \
+    q = MADD(DUP(-1.28717512e-1f), q, t);                                      \
+    q = MADD(SUB(DUP(0.0f), t), q, t);                                         \
+    /* exp(q), as 2^k * exp(f) */                                              \
+    IVEC k = ROUND(MUL(q, DUP(1.442695f)));                                    \
+    VEC f = MADD(q, FLOAT(k), DUP(-6.93145752e-1f));                           \
+    f = MADD(f, FLOAT(k), DUP(-1.42860677e-6f));                               \
+    VEC e = MADD(DUP(8.37312452e-3f), f, DUP(1.37805939e-3f));                 \
+    e = MADD(DUP(4.16695364e-2f), e, f);                                       \
+    e = MADD(DUP(1.66664720e-1f), e, f);                                       \
+    e = MADD(DUP(4.99999851e-1f), e, f);                                       \
+    e = MADD(DUP(1.0f), e, f);                                                 \
+    e = MADD(DUP(1.0f), e, f);                                                 \
+    VEC large = WITH_SIGN(SUB(DUP(1.0f), MUL(e, POW2(k))), v);                 \
+    VEC r = IF_GT(t, DUP(0.927734375f), large, small);                         \
+    if (m == LANES) {                                                          \
+      ST(out + i, r);                                                          \
+    } else {                                                                   \
+      ST(buf, r);                                                              \
+      for (int64_t j = 0; j < m; j++) out[i + j] = buf[j];                     \
+    }                                                                          \
+  }
+
+// The compiler vectorizes these.
+#define BINARY_LOOPS(OP)                                                       \
+  if (da && db) {                                                              \
+    for (int64_t i = 0; i < n; i++) to[i] = a[i] OP b[i];                      \
+  } else if (da) {                                                             \
+    const float s = *b;                                                        \
+    for (int64_t i = 0; i < n; i++) to[i] = a[i] OP s;                         \
+  } else if (db) {                                                             \
+    const float s = *a;                                                        \
+    for (int64_t i = 0; i < n; i++) to[i] = s OP b[i];                         \
+  } else {                                                                     \
+    const float s = *a OP *b;                                                  \
+    for (int64_t i = 0; i < n; i++) to[i] = s;                                 \
+  }
+
+#define BINARY_ARGS                                                            \
+  float *out, const float *a, int64_t da, const float *b, int64_t db,          \
+      int64_t n, int op
+
+#define BINARY                                                                 \
+  float *restrict to = out;                                                    \
+  switch (op) {                                                                \
+  case '+': BINARY_LOOPS(+) break;                                             \
+  case '-': BINARY_LOOPS(-) break;                                             \
+  case '*': BINARY_LOOPS(*) break;                                             \
+  case '/': BINARY_LOOPS(/) break;                                             \
+  }
+
+void kernel_binary(BINARY_ARGS) { BINARY }
+
+#if defined(__aarch64__)
+
+#include <arm_neon.h>
+
+#define VEC float32x4_t
+#define LD vld1q_f32
+#define ST vst1q_f32
+#define DUP vdupq_n_f32
+#define MADD vfmaq_f32
+#define WIDTH 8
+#define IVEC int32x4_t
+#define MUL vmulq_f32
+#define SUB vsubq_f32
+#define ABS vabsq_f32
+#define MIN vminq_f32
+#define ROUND vcvtnq_s32_f32
+#define FLOAT vcvtq_f32_s32
+#define POW2(k) vreinterpretq_f32_s32(vshlq_n_s32(vaddq_s32(k, vdupq_n_s32(127)), 23))
+#define WITH_SIGN(x, s) vbslq_f32(vdupq_n_u32(0x80000000), s, x)
+#define IF_GT(a, b, x, y) vbslq_f32(vcgtq_f32(a, b), x, y)
+
+void kernel_erf(float *out, const float *x, int64_t n) { ERF(4) }
+
+#if !defined(__clang__) && __GNUC__ < 5
+// GCC 4.8, which builds some arm64 releases, gets each weight to the vector
+// registers through a general purpose one. That takes twice as long as using
+// the lanes of a vector of weights, which it has no intrinsics for.
+#undef STEPS
+#undef STEP
+#define STEPS(ROWS) VEC w0 = LD(wp), w1 = LD(wp + 4); ROWS(STEP)
+#define STEP(m) FMLA_LANE(a##m, x0, m < 4 ? w0 : w1, m % 4) FMLA_LANE(b##m, x1, m < 4 ? w0 : w1, m % 4)
+#define FMLA_LANE(a, x, w, lane) __asm__("fmla %0.4s, %1.4s, %2.s[%3]" : "+w"(a) : "w"(x), "w"(w), "i"(lane));
+#endif
+
+void kernel_neon_8x8(KERNEL_ARGS) {
+  TILE(ROWS8, 8, 4)
+}
+
+#define FMADD1(a, x, s) __builtin_fmaf(x, s, a)
+
+void kernel_row(float *y, const float *x, const float *a, int64_t step,
+                int64_t n, int64_t k) {
+  ROW(FMADD1)
+}
+
+#elif defined(__x86_64__)
+
+#include <immintrin.h>
+
+// SSE2 is part of amd64, so this one runs everywhere.
+#define VEC __m128
+#define LD _mm_loadu_ps
+#define ST _mm_storeu_ps
+#define DUP _mm_set1_ps
+#define MADD(a, x, s) _mm_add_ps(a, _mm_mul_ps(x, s))
+#define WIDTH 8
+#define IVEC __m128i
+#define MUL _mm_mul_ps
+#define SUB _mm_sub_ps
+#define ABS(x) _mm_andnot_ps(_mm_set1_ps(-0.0f), x)
+#define MIN _mm_min_ps // the second one if either is NaN
+#define ROUND _mm_cvtps_epi32
+#define FLOAT _mm_cvtepi32_ps
+#define POW2(k) _mm_castsi128_ps(_mm_slli_epi32(_mm_add_epi32(k, _mm_set1_epi32(127)), 23))
+#define WITH_SIGN(x, s) _mm_or_ps(x, _mm_and_ps(_mm_set1_ps(-0.0f), s))
+#define IF_GT(a, b, x, y) sse2_select(_mm_cmpgt_ps(a, b), x, y)
+
+static inline __m128 sse2_select(__m128 m, __m128 x, __m128 y) {
+  return _mm_or_ps(_mm_and_ps(m, x), _mm_andnot_ps(m, y));
+}
+
+void kernel_erf(float *out, const float *x, int64_t n) { ERF(4) }
+
+void kernel_sse2_4x8(KERNEL_ARGS) {
+  TILE(ROWS4, 4, 4)
+}
+
+#define MADD1(a, x, s) ((a) + (x) * (s))
+
+void kernel_row(float *y, const float *x, const float *a, int64_t step,
+                int64_t n, int64_t k) {
+  ROW(MADD1)
+}
+
+#undef VEC
+#undef LD
+#undef ST
+#undef DUP
+#undef MADD
+#undef WIDTH
+#undef IVEC
+#undef MUL
+#undef SUB
+#undef ABS
+#undef MIN
+#undef ROUND
+#undef FLOAT
+#undef POW2
+#undef WITH_SIGN
+#undef IF_GT
+#define VEC __m256
+#define LD _mm256_loadu_ps
+#define ST _mm256_storeu_ps
+#define DUP _mm256_set1_ps
+#define MADD(a, x, s) _mm256_fmadd_ps(x, s, a)
+#define WIDTH 16
+#define IVEC __m256i
+#define MUL _mm256_mul_ps
+#define SUB _mm256_sub_ps
+#define ABS(x) _mm256_andnot_ps(_mm256_set1_ps(-0.0f), x)
+#define MIN _mm256_min_ps
+#define ROUND _mm256_cvtps_epi32
+#define FLOAT _mm256_cvtepi32_ps
+#define POW2(k) _mm256_castsi256_ps(_mm256_slli_epi32(_mm256_add_epi32(k, _mm256_set1_epi32(127)), 23))
+#define WITH_SIGN(x, s) _mm256_or_ps(x, _mm256_and_ps(_mm256_set1_ps(-0.0f), s))
+#define IF_GT(a, b, x, y) _mm256_blendv_ps(y, x, _mm256_cmp_ps(a, b, _CMP_GT_OQ))
+
+// Before 4.9 GCC has these intrinsics only if the whole file is built for AVX2.
+// On Windows it does not align the stack for 32-byte vectors, and crashes where
+// it saves one (https://gcc.gnu.org/bugzilla/show_bug.cgi?id=54412).
+#if defined(__clang__) || (!defined(_WIN32) && (__GNUC__ > 4 || (__GNUC__ == 4 && __GNUC_MINOR__ >= 9)))
+
+// Only for a CPU with AVX2 and FMA.
+__attribute__((target("avx2,fma")))
+static void avx2_6x16(KERNEL_ARGS) {
+  TILE(ROWS6, 6, 8)
+}
+
+__attribute__((target("avx2,fma")))
+static void avx2_erf(float *out, const float *x, int64_t n) { ERF(8) }
+
+__attribute__((target("avx2")))
+static void avx2_binary(BINARY_ARGS) { BINARY }
+
+kernel_fn kernel_avx2_6x16(void) { return avx2_6x16; }
+kernel_erf_fn kernel_avx2_erf(void) { return avx2_erf; }
+kernel_binary_fn kernel_avx2_binary(void) { return avx2_binary; }
+
+#else
+
+kernel_fn kernel_avx2_6x16(void) { return NULL; }
+kernel_erf_fn kernel_avx2_erf(void) { return NULL; }
+kernel_binary_fn kernel_avx2_binary(void) { return NULL; }
+
+#endif
+
+#endif
+
+#define GATHER(N)                                                              \
+  for (int64_t p = 0; p < planes; p++)                                         \
+    for (int64_t y = 0; y < kh; y++)                                           \
+      for (int64_t x = 0; x < kw; x++, dst += N)                               \
+        memcpy(dst, src + p * plane + y * dy + x * dx, N * sizeof(float));
+
+void kernel_gather(float *dst, const float *src, int64_t planes, int64_t plane,
+                   int64_t kh, int64_t dy, int64_t kw, int64_t dx, int64_t n) {
+  // With a constant size memcpy is a load and a store.
+  if (n == 8) {
+    GATHER(8)
+  } else if (n == 16) {
+    GATHER(16)
+  }
+}

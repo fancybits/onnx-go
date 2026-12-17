@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/owulveryck/onnx-go"
+	"github.com/owulveryck/onnx-go/internal/kernel"
 	"gorgonia.org/gorgonia"
 	"gorgonia.org/tensor"
 )
@@ -31,6 +32,10 @@ func (a *hadamardProd) apply(g *Graph, n ...*Node) error {
 
 	if foldIntegers(g, n[0], children, tensor.Mul) {
 		return nil
+	}
+
+	if ok, err := applyArithmetic(kernel.Mul, n[0], children); ok || err != nil {
+		return err
 	}
 
 	x, y, err := broadcast(children[0], children[1])
@@ -74,6 +79,10 @@ func (a *hadamardDiv) apply(g *Graph, n ...*Node) error {
 		return nil
 	}
 
+	if ok, err := applyArithmetic(kernel.Div, n[0], children); ok || err != nil {
+		return err
+	}
+
 	x, y, err := broadcast(children[0], children[1])
 	if err != nil {
 		var notImpl *onnx.ErrNotImplemented
@@ -115,6 +124,10 @@ func (a *sub) apply(g *Graph, n ...*Node) error {
 		return nil
 	}
 
+	if ok, err := applyArithmetic(kernel.Sub, n[0], children); ok || err != nil {
+		return err
+	}
+
 	x, y, err := broadcast(children[0], children[1])
 	if err != nil {
 		var notImpl *onnx.ErrNotImplemented
@@ -154,6 +167,10 @@ func (a *add) apply(g *Graph, n ...*Node) error {
 
 	if foldIntegers(g, n[0], children, tensor.Add) {
 		return nil
+	}
+
+	if ok, err := applyArithmetic(kernel.Add, n[0], children); ok || err != nil {
+		return err
 	}
 
 	x, y, err := broadcast(children[0], children[1])

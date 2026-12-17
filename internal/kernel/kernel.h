@@ -1,0 +1,50 @@
+#ifndef ONNX_GO_KERNEL_H
+#define ONNX_GO_KERNEL_H
+
+#include <stdint.h>
+
+// For each of the panels, with M and N the size of a tile:
+//   out[m][n] = bias[m] + sum over k of w[k][m] * x[k][n]
+// The rows of out, panels * M of them, are row floats apart. Without a bias the
+// sums are added to what out holds. w has one panel every stride floats, each
+// (k, M). x is (k, N) and the same for all panels.
+#define KERNEL_ARGS                                                            \
+  float *out, int64_t row, const float *bias, const float *w, int64_t stride,  \
+      const float *x, int64_t k, int64_t panels
+
+typedef void (*kernel_fn)(KERNEL_ARGS);
+
+#if defined(__aarch64__)
+void kernel_neon_8x8(KERNEL_ARGS);
+#elif defined(__x86_64__)
+void kernel_sse2_4x8(KERNEL_ARGS);
+// Returns NULL if the compiler cannot build it.
+kernel_fn kernel_avx2_6x16(void);
+#endif
+
+// out[i] = erf(x[i])
+typedef void (*kernel_erf_fn)(float *out, const float *x, int64_t n);
+
+// out[i] = a[i*da] op b[i*db], with da and db 0 or 1, and op one of + - * /
+typedef void (*kernel_binary_fn)(float *out, const float *a, int64_t da,
+                                 const float *b, int64_t db, int64_t n, int op);
+
+void kernel_erf(float *out, const float *x, int64_t n);
+void kernel_binary(float *out, const float *a, int64_t da, const float *b,
+                   int64_t db, int64_t n, int op);
+#if defined(__x86_64__)
+// Return NULL like kernel_avx2_6x16.
+kernel_erf_fn kernel_avx2_erf(void);
+kernel_binary_fn kernel_avx2_binary(void);
+#endif
+
+// Copies n elements, 8 or 16, for each of kw steps of dx in each of kh steps of
+// dy in each of the planes, one after the other.
+void kernel_gather(float *dst, const float *src, int64_t planes, int64_t plane,
+                   int64_t kh, int64_t dy, int64_t kw, int64_t dx, int64_t n);
+
+// y[i] += sum over t of a[t] * x[i + t*step], for n elements and k terms
+void kernel_row(float *y, const float *x, const float *a, int64_t step,
+                int64_t n, int64_t k);
+
+#endif

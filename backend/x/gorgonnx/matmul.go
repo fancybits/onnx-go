@@ -3,8 +3,11 @@ package gorgonnx
 import (
 	"errors"
 	"fmt"
+	"hash"
 
+	"github.com/chewxy/hm"
 	"github.com/owulveryck/onnx-go"
+	"github.com/owulveryck/onnx-go/internal/kernel"
 	"gorgonia.org/gorgonia"
 	"gorgonia.org/tensor"
 )
@@ -40,6 +43,10 @@ func (a *matMul) apply(g *Graph, ns ...*Node) error {
 	xShape, yShape := x.Shape(), y.Shape()
 	if len(xShape) == 0 || len(yShape) == 0 {
 		return errors.New("matmul: a scalar is not allowed")
+	}
+	if dt := x.Dtype(); len(xShape) >= 2 && len(yShape) == 2 && isConstNode(children[1]) && (dt == tensor.Float32 || dt == tensor.Float64) {
+		n.gorgoniaNode, err = gorgonia.ApplyOp(&constMatMulOp{dims: len(xShape)}, x, y)
+		return err
 	}
 	if len(xShape) <= 2 && len(yShape) <= 2 {
 		n.gorgoniaNode, err = gorgonia.Mul(x, y)
@@ -150,3 +157,71 @@ func flattenBatch(x *gorgonia.Node, own, batch, matrix tensor.Shape) (*gorgonia.
 	}
 	return x, nil
 }
+
+// constMatMulOp multiplies x (..., M, K) with a matrix y (K, N) that is the same
+// in every run.
+type constMatMulOp struct {
+	pureOp
+	dims int // of x
+
+	product32 *kernel.MatMul[float32]
+	product64 *kernel.MatMul[float64]
+}
+
+func (m *constMatMulOp) Arity() int { return 2 }
+
+func (m *constMatMulOp) Type() hm.Type {
+	a := hm.TypeVariable('a')
+	x := gorgonia.TensorType{Dims: m.dims, Of: a}
+	return hm.NewFnType(x, gorgonia.TensorType{Dims: 2, Of: a}, x)
+}
+
+func (m *constMatMulOp) InferShape(inputs ...gorgonia.DimSizer) (tensor.Shape, error) {
+	x, okX := inputs[0].(tensor.Shape)
+	y, okY := inputs[1].(tensor.Shape)
+	if !okX || !okY || len(x) != m.dims || len(y) != 2 || x[len(x)-1] != y[0] {
+		return nil, fmt.Errorf("matmul: shapes %v and %v do not fit", inputs[0], inputs[1])
+	}
+	return append(x[:len(x)-1].Clone(), y[1]), nil
+}
+
+func (m *constMatMulOp) Do(inputs ...gorgonia.Value) (gorgonia.Value, error) {
+	return m.UsePreallocDo(nil, inputs...)
+}
+
+// UsePreallocDo lets the VM reuse the memory of the previous run.
+func (m *constMatMulOp) UsePreallocDo(prealloc gorgonia.Value, inputs ...gorgonia.Value) (gorgonia.Value, error) {
+	x, err := denseValue(inputs[0])
+	if err != nil {
+		return nil, fmt.Errorf("%v: %w", m, err)
+	}
+	y, err := denseValue(inputs[1])
+	if err != nil {
+		return nil, fmt.Errorf("%v: %w", m, err)
+	}
+	shape, err := m.InferShape(x.Shape(), y.Shape())
+	if err != nil {
+		return nil, err
+	}
+	out := reuse(prealloc, shape, x.Dtype())
+	k, n := y.Shape()[0], y.Shape()[1]
+	switch x.Dtype() {
+	case tensor.Float32:
+		if m.product32 == nil {
+			m.product32 = kernel.NewMatMul(y.Float32s(), k, n)
+		}
+		m.product32.Run(out.Float32s(), x.Float32s())
+	case tensor.Float64:
+		if m.product64 == nil {
+			m.product64 = kernel.NewMatMul(y.Float64s(), k, n)
+		}
+		m.product64.Run(out.Float64s(), x.Float64s())
+	default:
+		return nil, fmt.Errorf("%v: unsupported type %v", m, x.Dtype())
+	}
+	return out, nil
+}
+
+func (m *constMatMulOp) String() string        { return fmt.Sprintf("ConstMatMul(%d)", m.dims) }
+func (m *constMatMulOp) WriteHash(h hash.Hash) { writeString(h, m) }
+func (m *constMatMulOp) Hashcode() uint32      { return hashString(m) }
