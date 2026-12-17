@@ -18,7 +18,7 @@ typedef void (*kernel_fn)(KERNEL_ARGS);
 void kernel_neon_8x8(KERNEL_ARGS);
 #elif defined(__x86_64__)
 void kernel_sse2_4x8(KERNEL_ARGS);
-// Returns NULL if the compiler is too old to build it.
+// Returns NULL if the compiler cannot build it.
 kernel_fn kernel_avx2_6x16(void);
 #endif
 

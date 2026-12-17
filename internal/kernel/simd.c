@@ -24,7 +24,7 @@
     }                                                                          \
     for (int64_t i = 0; i < k; i++, wp += M, xp += 2 * LANES) {                \
       VEC x0 = LD(xp), x1 = LD(xp + LANES);                                    \
-      ROWS(STEP)                                                               \
+      STEPS(ROWS)                                                              \
     }                                                                          \
     ROWS(STORE)                                                                \
   }
@@ -33,6 +33,7 @@
 #define FILL(m) a##m = b##m = DUP(b[m]);
 #define LOAD(m) a##m = LD(out + row * m); b##m = LD(out + row * m + WIDTH / 2);
 #define STORE(m) ST(out + row * m, a##m); ST(out + row * m + WIDTH / 2, b##m);
+#define STEPS(ROWS) ROWS(STEP)
 #define STEP(m) { VEC s = DUP(wp[m]); a##m = MADD(a##m, x0, s); b##m = MADD(b##m, x1, s); }
 
 // ROW computes kernel_row with the vectors above, 16 elements at a time and then
@@ -159,6 +160,17 @@ void kernel_binary(BINARY_ARGS) { BINARY }
 
 void kernel_erf(float *out, const float *x, int64_t n) { ERF(4) }
 
+#if !defined(__clang__) && __GNUC__ < 5
+// GCC 4.8, which builds some arm64 releases, gets each weight to the vector
+// registers through a general purpose one. That takes twice as long as using
+// the lanes of a vector of weights, which it has no intrinsics for.
+#undef STEPS
+#undef STEP
+#define STEPS(ROWS) VEC w0 = LD(wp), w1 = LD(wp + 4); ROWS(STEP)
+#define STEP(m) FMLA_LANE(a##m, x0, m < 4 ? w0 : w1, m % 4) FMLA_LANE(b##m, x1, m < 4 ? w0 : w1, m % 4)
+#define FMLA_LANE(a, x, w, lane) __asm__("fmla %0.4s, %1.4s, %2.s[%3]" : "+w"(a) : "w"(x), "w"(w), "i"(lane));
+#endif
+
 void kernel_neon_8x8(KERNEL_ARGS) {
   TILE(ROWS8, 8, 4)
 }
@@ -243,7 +255,9 @@ void kernel_row(float *y, const float *x, const float *a, int64_t step,
 #define IF_GT(a, b, x, y) _mm256_blendv_ps(y, x, _mm256_cmp_ps(a, b, _CMP_GT_OQ))
 
 // Before 4.9 GCC has these intrinsics only if the whole file is built for AVX2.
-#if defined(__clang__) || __GNUC__ > 4 || (__GNUC__ == 4 && __GNUC_MINOR__ >= 9)
+// On Windows it does not align the stack for 32-byte vectors, and crashes where
+// it saves one (https://gcc.gnu.org/bugzilla/show_bug.cgi?id=54412).
+#if defined(__clang__) || (!defined(_WIN32) && (__GNUC__ > 4 || (__GNUC__ == 4 && __GNUC_MINOR__ >= 9)))
 
 // Only for a CPU with AVX2 and FMA.
 __attribute__((target("avx2,fma")))

@@ -3,16 +3,6 @@
 package kernel
 
 // #cgo CFLAGS: -O3 -std=gnu99
-// #cgo noescape kernel_run
-// #cgo nocallback kernel_run
-// #cgo noescape kernel_row
-// #cgo nocallback kernel_row
-// #cgo noescape kernel_gather
-// #cgo nocallback kernel_gather
-// #cgo noescape kernel_run_erf
-// #cgo nocallback kernel_run_erf
-// #cgo noescape kernel_run_binary
-// #cgo nocallback kernel_run_binary
 // #include "kernel.h"
 // static void kernel_run(kernel_fn f, KERNEL_ARGS) {
 //   f(out, row, bias, w, stride, x, k, panels);
