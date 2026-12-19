@@ -137,6 +137,55 @@ func copyRunsOf[T any](dst, src []T, n int, from []int) {
 	}
 }
 
+// copyBlocks copies src, which is count blocks of n elements, to dst: the first
+// block goes to at, and each other one row elements after the one before. It reports
+// false for a type it does not know.
+func copyBlocks(dst, src interface{}, at, row, n, count int) bool {
+	switch dst := dst.(type) {
+	case []float32:
+		copyBlocksOf(dst, src.([]float32), at, row, n, count)
+	case []float64:
+		copyBlocksOf(dst, src.([]float64), at, row, n, count)
+	case []int:
+		copyBlocksOf(dst, src.([]int), at, row, n, count)
+	case []int8:
+		copyBlocksOf(dst, src.([]int8), at, row, n, count)
+	case []int16:
+		copyBlocksOf(dst, src.([]int16), at, row, n, count)
+	case []int32:
+		copyBlocksOf(dst, src.([]int32), at, row, n, count)
+	case []int64:
+		copyBlocksOf(dst, src.([]int64), at, row, n, count)
+	case []uint:
+		copyBlocksOf(dst, src.([]uint), at, row, n, count)
+	case []uint8:
+		copyBlocksOf(dst, src.([]uint8), at, row, n, count)
+	case []uint16:
+		copyBlocksOf(dst, src.([]uint16), at, row, n, count)
+	case []uint32:
+		copyBlocksOf(dst, src.([]uint32), at, row, n, count)
+	case []uint64:
+		copyBlocksOf(dst, src.([]uint64), at, row, n, count)
+	case []bool:
+		copyBlocksOf(dst, src.([]bool), at, row, n, count)
+	case []string:
+		copyBlocksOf(dst, src.([]string), at, row, n, count)
+	case []complex64:
+		copyBlocksOf(dst, src.([]complex64), at, row, n, count)
+	case []complex128:
+		copyBlocksOf(dst, src.([]complex128), at, row, n, count)
+	default:
+		return false
+	}
+	return true
+}
+
+func copyBlocksOf[T any](dst, src []T, at, row, n, count int) {
+	for i := 0; i < count; i++ {
+		copy(dst[at+i*row:][:n], src[i*n:])
+	}
+}
+
 // elements returns the elements of t, which must be contiguous, as a slice. Data
 // returns that of a scalar as a number instead.
 func elements(t *tensor.Dense) (interface{}, error) {

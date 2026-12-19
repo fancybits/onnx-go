@@ -16,6 +16,7 @@ typedef void (*kernel_fn)(KERNEL_ARGS);
 
 #if defined(__aarch64__)
 void kernel_neon_8x8(KERNEL_ARGS);
+void kernel_neon_8x12(KERNEL_ARGS);
 #elif defined(__x86_64__)
 void kernel_sse2_4x8(KERNEL_ARGS);
 void kernel_sse2_8x4(KERNEL_ARGS);
@@ -47,7 +48,10 @@ kernel_erf_fn kernel_avx2_relu(void);
 kernel_binary_fn kernel_avx2_binary(void);
 #endif
 
-// Copies n elements, 4, 8 or 16, for each of kw steps of dx in each of kh steps of
+// out[i] = the largest of the n elements of row i of x, or NaN if one of them is
+void kernel_max(float *out, const float *x, int64_t n, int64_t rows);
+
+// Copies n elements, 4, 8, 12 or 16, for each of kw steps of dx in each of kh steps of
 // dy in each of the planes, one after the other.
 void kernel_gather(float *dst, const float *src, int64_t planes, int64_t plane,
                    int64_t kh, int64_t dy, int64_t kw, int64_t dx, int64_t n);

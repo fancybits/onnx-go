@@ -13,6 +13,7 @@ import (
 // its one input.
 type elementwiseOp struct {
 	pureOp
+	newResult
 	// name identifies the op to Gorgonia (see hashString), so it has to
 	// contain every parameter fill depends on.
 	name string
@@ -40,7 +41,7 @@ func (e *elementwiseOp) Do(inputs ...gorgonia.Value) (gorgonia.Value, error) {
 	return e.UsePreallocDo(nil, inputs...)
 }
 
-// UsePreallocDo lets the VM reuse the memory of the previous run.
+// UsePreallocDo lets the VM choose the memory of the result.
 func (e *elementwiseOp) UsePreallocDo(prealloc gorgonia.Value, inputs ...gorgonia.Value) (gorgonia.Value, error) {
 	x, err := denseValue(inputs[0])
 	if err != nil {

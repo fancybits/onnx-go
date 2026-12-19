@@ -116,6 +116,53 @@ func TestRelu(t *testing.T) {
 	}
 }
 
+func TestMax(t *testing.T) {
+	r := rand.New(rand.NewSource(1))
+	nan, inf := float32(math.NaN()), float32(math.Inf(1))
+	for n := 1; n < 70; n++ {
+		const rows = 3
+		// The largest, and a NaN, at every position. All are negative, so that a 0
+		// from nowhere shows.
+		for at := 0; at < rows*n; at++ {
+			for _, special := range []float32{-1, nan, inf, -inf} {
+				x := random[float32](r, rows*n+1)
+				for i := range x {
+					x[i] -= 3
+				}
+				x[at], x[rows*n] = special, 100
+				want := make([]float32, rows)
+				for i := range want {
+					want[i] = -inf
+					for _, v := range x[i*n : (i+1)*n] {
+						if v > want[i] {
+							want[i] = v
+						}
+					}
+				}
+				if special != special {
+					want[at/n] = special
+				}
+				for _, tl := range tiles32 {
+					out := []float32{0, 0, 0, 7}
+					tl.max(out[:rows], x[:rows*n], n)
+					for i, w := range append(want, 7) {
+						if out[i] != w && (out[i] == out[i] || w == w) {
+							require.Fail(t, tl.name, "row %d of %d elements gives %v, want %v", i, n, out[i], w)
+						}
+					}
+				}
+			}
+		}
+	}
+	for threads := 1; threads < 5; threads++ {
+		x := random[float64](r, 500*67)
+		want, out := make([]float64, 500), make([]float64, 500)
+		maxGo(want, x, 67)
+		Max(threads, out, x, 67)
+		require.Equal(t, want, out)
+	}
+}
+
 // The rows of a result are computed many at a time. However they are split up,
 // the result is that of one element at a time, for odd numbers too.
 func TestBroadcastRows(t *testing.T) {

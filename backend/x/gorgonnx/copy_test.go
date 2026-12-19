@@ -24,7 +24,7 @@ var oddFloats = []float64{0, math.Copysign(0, -1), math.Inf(1), math.Inf(-1), ma
 // randomDense returns a tensor of any values: floats include infinities, NaNs
 // and -0, integers their whole range.
 func randomDense(r *rand.Rand, dt tensor.Dtype, shape ...int) *tensor.Dense {
-	t := tensor.New(tensor.WithShape(shape...), tensor.Of(dt))
+	t := newDense(shape, dt)
 	for i := 0; i < tensor.Shape(shape).TotalSize(); i++ {
 		bits := r.Uint64() >> uint(r.Intn(64))
 		f := r.NormFloat64() * 100
@@ -95,7 +95,8 @@ func sameBits(t *testing.T, want, got gorgonia.Value, what string, args ...inter
 	}
 }
 
-// checkOp compares op with want on x, and that it leaves its inputs alone.
+// checkOp compares op with want on x, also when it gets memory for its result that
+// holds something else, and that it leaves its inputs alone.
 func checkOp(t *testing.T, op gorgonia.Op, want *tensor.Dense, inputs ...*tensor.Dense) {
 	t.Helper()
 	values, before := make([]gorgonia.Value, len(inputs)), make([]*tensor.Dense, len(inputs))
@@ -105,6 +106,15 @@ func checkOp(t *testing.T, op gorgonia.Op, want *tensor.Dense, inputs ...*tensor
 	got, err := op.Do(values...)
 	require.NoError(t, err, "%v of %v %v", op, inputs[0].Dtype(), inputs[0].Shape())
 	sameBits(t, want, got, "%+v of %v %v", op, inputs[0].Dtype(), inputs[0].Shape())
+	if op, ok := op.(gorgonia.NewResultDoer); ok {
+		used := randomDense(rand.New(rand.NewSource(2)), want.Dtype(), want.Shape()...)
+		got, err := op.UsePreallocDo(used, values...)
+		require.NoError(t, err)
+		if want.Dims() > 0 {
+			require.Same(t, used, got, "%v did not use the memory it got", op)
+		}
+		sameBits(t, want, got, "%+v of %v %v, in used memory", op, inputs[0].Dtype(), inputs[0].Shape())
+	}
 	for i := range inputs {
 		sameBits(t, before[i], inputs[i], "input %d of %v", i, op)
 	}
@@ -145,7 +155,7 @@ func TestGatherChecksIndices(t *testing.T) {
 		axis  int
 		index int64
 	}{{0, 2}, {0, -3}, {1, 3}, {1, -4}, {1, math.MaxInt64}, {2, 0}} {
-		_, err := doGather(x, []int64{tc.index}, tensor.Shape{1}, tc.axis)
+		_, err := doGather(nil, x, []int64{tc.index}, tensor.Shape{1}, tc.axis)
 		require.Error(t, err, "%+v", tc)
 	}
 }
@@ -401,5 +411,89 @@ func oldConvert(val interface{}, to tensor.Dtype) interface{} {
 		return f != 0
 	default:
 		return val
+	}
+}
+
+func TestTileAsBefore(t *testing.T) {
+	r := rand.New(rand.NewSource(1))
+	for i := 0; i < 2000; i++ {
+		dt := copiedTypes[i%len(copiedTypes)]
+		x := randomDense(r, dt, randomShape(r, 1+r.Intn(4))...)
+		repeats := make([]int64, r.Intn(x.Dims()+1)) // those left out are 1
+		for j := range repeats {
+			repeats[j] = int64(1 + r.Intn(3))
+		}
+		op := &tileOp{repeats: repeats}
+		shape, err := op.InferShape(x.Shape())
+		require.NoError(t, err)
+		want := tensor.New(tensor.WithShape(shape...), tensor.Of(dt))
+		for j := 0; j < shape.TotalSize(); j++ {
+			at := flatToCoords(j, shape)
+			for d := range at {
+				at[d] %= x.Shape()[d]
+			}
+			want.Set(j, x.Get(coordsToFlatWithStrides(at, x.Strides())))
+		}
+		checkOp(t, op, want, x)
+	}
+}
+
+func TestConcatAsBefore(t *testing.T) {
+	r := rand.New(rand.NewSource(1))
+	for i := 0; i < 4000; i++ {
+		dt := copiedTypes[i%len(copiedTypes)]
+		shape := randomShape(r, 1+r.Intn(4))
+		axis := r.Intn(len(shape))
+		inputs := make([]*tensor.Dense, 2+r.Intn(4))
+		others := make([]tensor.Tensor, len(inputs))
+		for j := range inputs {
+			shape[axis] = 1 + r.Intn(5)
+			inputs[j] = randomDense(r, dt, shape...)
+			others[j] = inputs[j]
+		}
+		want, err := tensor.Concat(axis, others[0], others[1:]...)
+		require.NoError(t, err)
+		checkOp(t, &concatOp{axis: axis, inputs: len(inputs)}, want.(*tensor.Dense), inputs...)
+	}
+}
+
+func TestConcatChecksItsInputs(t *testing.T) {
+	dense := func(dt tensor.Dtype, shape ...int) *tensor.Dense {
+		return tensor.New(tensor.WithShape(shape...), tensor.Of(dt))
+	}
+	for _, tc := range []struct {
+		axis int
+		a, b *tensor.Dense
+	}{
+		{0, dense(tensor.Float32, 2, 3), dense(tensor.Float32, 2, 4)},
+		{1, dense(tensor.Float32, 2, 3), dense(tensor.Float32, 3, 3)},
+		{2, dense(tensor.Float32, 2, 3), dense(tensor.Float32, 2, 3)},
+		{-1, dense(tensor.Float32, 2, 3), dense(tensor.Float32, 2, 3)},
+		{0, dense(tensor.Float32, 2, 3), dense(tensor.Float32, 6)},
+		{0, dense(tensor.Float32, 2, 3), dense(tensor.Float64, 2, 3)},
+	} {
+		_, err := (&concatOp{axis: tc.axis, inputs: 2}).Do(tc.a, tc.b)
+		require.Error(t, err, "%v of %v %v and %v %v", tc.axis, tc.a.Dtype(), tc.a.Shape(), tc.b.Dtype(), tc.b.Shape())
+	}
+}
+
+func TestGlobalMaxAsBefore(t *testing.T) {
+	r := rand.New(rand.NewSource(1))
+	for i := 0; i < 2000; i++ {
+		dt := []tensor.Dtype{tensor.Float32, tensor.Float64}[i%2]
+		shape := randomShape(r, 3+r.Intn(3))
+		shape[len(shape)-1] += r.Intn(30)
+		// Without NaN, which used to be skipped unless it came last.
+		x := tensor.New(tensor.WithShape(shape...), tensor.WithBacking(tensor.Random(dt, tensor.Shape(shape).TotalSize())))
+		var max tensor.Tensor = x
+		for d := len(shape) - 1; d > 1; d-- {
+			var err error
+			max, err = max.(*tensor.Dense).Max(d)
+			require.NoError(t, err)
+			shape[d] = 1
+		}
+		require.NoError(t, max.Reshape(shape...))
+		n := threads(1 + r.Intn(3))
+		checkOp(t, &globalMaxOp{threads: &n}, max.(*tensor.Dense), x)
 	}
 }

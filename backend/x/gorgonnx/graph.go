@@ -23,6 +23,8 @@ type Graph struct {
 	groups    [][]*Node // a reference of all the nodes that belongs to a group
 	opset     int64     // default-domain operator set version, 0 if the model did not say
 	threads   *threads  // shared with the bodies of loops
+	// see SetReuseResults
+	reuseResults bool
 }
 
 // threads is how many threads an operator may use. Operators keep a pointer to
@@ -48,6 +50,11 @@ func (g *Graph) SetThreads(n int) {
 	}
 	*g.threads = threads(n)
 }
+
+// SetReuseResults sets whether a run may write its results to the memory of those of
+// the run before, which saves allocating it. Without it, the default, they stay as
+// they are. It takes effect when the graph is built, so call it before the first Run.
+func (g *Graph) SetReuseResults(reuse bool) { g.reuseResults = reuse }
 
 // opsetBefore reports whether the model declares a default operator set older
 // than version. A graph assembled without one follows the current semantics.
@@ -154,7 +161,15 @@ func (g *Graph) prepare(vmType string) (fresh bool, err error) {
 	if g.m == nil {
 		switch vmType {
 		case "tape":
-			g.m = gorgonia.NewTapeMachine(g.exprgraph)
+			keep := make([]*gorgonia.Node, len(g.results))
+			for i, r := range g.results {
+				keep[i] = r.from
+			}
+			opts := []gorgonia.VMOpt{gorgonia.WithMemoryReuse(keep...)}
+			if g.reuseResults {
+				opts = append(opts, gorgonia.WithResultReuse())
+			}
+			g.m = gorgonia.NewTapeMachine(g.exprgraph, opts...)
 		case "lisp":
 			g.m = gorgonia.NewLispMachine(g.exprgraph, gorgonia.ExecuteFwdOnly())
 		}

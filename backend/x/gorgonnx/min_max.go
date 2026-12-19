@@ -55,6 +55,7 @@ func (m *minMax) apply(g *Graph, ns ...*Node) error {
 // of them is.
 type minMaxOp struct {
 	pureOp
+	newResult
 	max bool
 }
 
@@ -73,6 +74,11 @@ func (m *minMaxOp) InferShape(inputs ...gorgonia.DimSizer) (tensor.Shape, error)
 }
 
 func (m *minMaxOp) Do(inputs ...gorgonia.Value) (gorgonia.Value, error) {
+	return m.UsePreallocDo(nil, inputs...)
+}
+
+// UsePreallocDo lets the VM choose the memory of the result.
+func (m *minMaxOp) UsePreallocDo(prealloc gorgonia.Value, inputs ...gorgonia.Value) (gorgonia.Value, error) {
 	x, err := denseValue(inputs[0])
 	if err != nil {
 		return nil, fmt.Errorf("%v: %w", m, err)
@@ -84,7 +90,7 @@ func (m *minMaxOp) Do(inputs ...gorgonia.Value) (gorgonia.Value, error) {
 	if x.Dtype() != y.Dtype() || x.Shape().TotalSize() != y.Shape().TotalSize() {
 		return nil, fmt.Errorf("%v: cannot compare %v%v with %v%v", m, x.Dtype(), x.Shape(), y.Dtype(), y.Shape())
 	}
-	out := tensor.New(tensor.WithShape(x.Shape().Clone()...), tensor.Of(x.Dtype()))
+	out := reuse(prealloc, x.Shape(), x.Dtype())
 	switch x.Dtype() {
 	case tensor.Float32:
 		pick(out.Float32s(), x.Float32s(), y.Float32s(), m.max)

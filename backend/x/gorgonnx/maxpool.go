@@ -130,6 +130,7 @@ func (w *window) extendEnd(spatial []int) {
 // of which gorgonia.MaxPool2D does.
 type maxPoolOp struct {
 	pureOp
+	newResult
 	window
 	rank int // of the input
 }
@@ -158,6 +159,11 @@ func (p *maxPoolOp) InferShape(inputs ...gorgonia.DimSizer) (tensor.Shape, error
 }
 
 func (p *maxPoolOp) Do(inputs ...gorgonia.Value) (gorgonia.Value, error) {
+	return p.UsePreallocDo(nil, inputs...)
+}
+
+// UsePreallocDo lets the VM choose the memory of the result.
+func (p *maxPoolOp) UsePreallocDo(prealloc gorgonia.Value, inputs ...gorgonia.Value) (gorgonia.Value, error) {
 	x, err := denseValue(inputs[0])
 	if err != nil {
 		return nil, fmt.Errorf("%v: %w", p, err)
@@ -166,7 +172,7 @@ func (p *maxPoolOp) Do(inputs ...gorgonia.Value) (gorgonia.Value, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := tensor.New(tensor.WithShape(shape...), tensor.Of(x.Dtype()))
+	out := reuse(prealloc, shape, x.Dtype())
 	switch x.Dtype() {
 	case tensor.Float32:
 		maxPoolPlanes(&p.window, out.Float32s(), x.Float32s(), shape[2:], x.Shape()[2:], float32(math.Inf(-1)))

@@ -19,6 +19,7 @@ func init() {
 }
 
 type reverseSequenceOp struct {
+	newResult
 	batchAxis int
 	timeAxis  int
 	seqLens   []int64
@@ -39,6 +40,11 @@ func (r *reverseSequenceOp) InferShape(inputs ...gorgonia.DimSizer) (tensor.Shap
 }
 
 func (r *reverseSequenceOp) Do(inputs ...gorgonia.Value) (gorgonia.Value, error) {
+	return r.UsePreallocDo(nil, inputs...)
+}
+
+// UsePreallocDo lets the VM choose the memory of the result.
+func (r *reverseSequenceOp) UsePreallocDo(prealloc gorgonia.Value, inputs ...gorgonia.Value) (gorgonia.Value, error) {
 	if len(inputs) != 1 {
 		return nil, fmt.Errorf("reverseSequence: expected 1 input, got %d", len(inputs))
 	}
@@ -76,7 +82,7 @@ func (r *reverseSequenceOp) Do(inputs ...gorgonia.Value) (gorgonia.Value, error)
 		}
 		from = append(from, i+move)
 	}
-	result := tensor.New(tensor.WithShape(shape.Clone()...), tensor.Of(input.Dtype()))
+	result := reuse(prealloc, shape, input.Dtype())
 	if !copyRuns(result.Data(), input.Data(), block, from) {
 		return nil, fmt.Errorf("reverseSequence: unsupported type %v", input.Dtype())
 	}

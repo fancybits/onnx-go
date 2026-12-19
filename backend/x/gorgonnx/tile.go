@@ -19,6 +19,7 @@ func init() {
 }
 
 type tileOp struct {
+	newResult
 	repeats []int64
 }
 
@@ -46,71 +47,55 @@ func (t *tileOp) InferShape(inputs ...gorgonia.DimSizer) (tensor.Shape, error) {
 }
 
 func (t *tileOp) Do(inputs ...gorgonia.Value) (gorgonia.Value, error) {
+	return t.UsePreallocDo(nil, inputs...)
+}
+
+// UsePreallocDo lets the VM choose the memory of the result.
+func (t *tileOp) UsePreallocDo(prealloc gorgonia.Value, inputs ...gorgonia.Value) (gorgonia.Value, error) {
 	if len(inputs) != 1 {
 		return nil, fmt.Errorf("tile: expected 1 input, got %d", len(inputs))
 	}
-
-	input, ok := inputs[0].(*tensor.Dense)
-	if !ok {
-		return nil, fmt.Errorf("tile: only dense tensors are supported")
+	input, err := denseValue(inputs[0])
+	if err != nil {
+		return nil, fmt.Errorf("tile: %w", err)
 	}
-
-	inputShape := input.Shape()
-	numDims := len(inputShape)
-
-	// Ensure repeats has same length as inputShape
-	repeats := make([]int64, numDims)
-	for i := range repeats {
-		if i < len(t.repeats) {
-			repeats[i] = t.repeats[i]
-		} else {
-			repeats[i] = 1
-		}
-	}
-
-	outputShape := make(tensor.Shape, numDims)
-	for i := range inputShape {
-		outputShape[i] = inputShape[i] * int(repeats[i])
-	}
-
-	// Create output tensor
-	result := tensor.New(tensor.WithShape(outputShape...), tensor.Of(input.Dtype()))
-
-	// Tile by copying data using generic N-dimensional approach
-	err := tileTensorGeneric(input, result, repeats)
+	shape, err := t.InferShape(input.Shape())
 	if err != nil {
 		return nil, err
 	}
-
-	return result, nil
-}
-
-func tileTensorGeneric(src, dst *tensor.Dense, repeats []int64) error {
-	srcShape := src.Shape()
-	numDims := len(srcShape)
-
-	// Iterate over all destination elements
-	dstShape := dst.Shape()
-	totalSize := dstShape.TotalSize()
-	for dstIdx := 0; dstIdx < totalSize; dstIdx++ {
-		dstCoords := flatToCoords(dstIdx, dstShape)
-
-		// Map dst coords to src coords using modulo
-		srcCoords := make([]int, numDims)
-		for dim := 0; dim < numDims; dim++ {
-			srcCoords[dim] = dstCoords[dim] % srcShape[dim]
-		}
-
-		val, err := src.At(srcCoords...)
-		if err != nil {
-			return err
-		}
-		if err := dst.SetAt(val, dstCoords...); err != nil {
-			return err
-		}
+	result := reuse(prealloc, shape, input.Dtype())
+	if shape.TotalSize() == 0 {
+		return result, nil
 	}
 
-	return nil
+	// What does not repeat at the end moves together.
+	in := input.Shape()
+	block, dims := 1, len(in)
+	for ; dims > 0 && shape[dims-1] == in[dims-1]; dims-- {
+		block *= in[dims-1]
+	}
+	from := make([]int, 0, shape[:dims].TotalSize())
+	at := make([]int, dims)
+	for i := 0; i < cap(from); i++ {
+		flatToCoordsInPlace(i, shape[:dims], at)
+		run := 0
+		for d, c := range at {
+			run = run*in[d] + c%in[d]
+		}
+		from = append(from, run)
+	}
+	src, err := elements(input)
+	if err != nil {
+		return nil, fmt.Errorf("tile: %w", err)
+	}
+	dst, err := elements(result)
+	if err != nil {
+		return nil, fmt.Errorf("tile: %w", err)
+	}
+	if !copyRuns(dst, src, block, from) {
+		return nil, fmt.Errorf("tile: unsupported type %v", input.Dtype())
+	}
+	return result, nil
 }
 
 func (t *tileOp) ReturnsPtr() bool     { return false }

@@ -130,6 +130,38 @@
 #define GELU_BEFORE(i) const VEC x##i = v##i; v##i = MUL(v##i, DUP(0.707106781f));
 #define GELU_AFTER(i) r##i = MUL(MUL(x##i, ADD(r##i, DUP(1.0f))), DUP(0.5f));
 
+// MAX_ROWS computes kernel_max. The last elements of a row are compared together
+// with some from before them, which makes no difference to the result.
+#define MAX_ROWS                                                               \
+  for (; rows > 0; rows--, x += n, out++) {                                    \
+    float best = x[0];                                                         \
+    int64_t i = 0;                                                             \
+    if (n >= 4) {                                                              \
+      VEC a = LD(x);                                                           \
+      if (n >= 16) {                                                           \
+        VEC b = LD(x + 4), c = LD(x + 8), d = LD(x + 12);                      \
+        for (i = 16; i + 16 <= n; i += 16) {                                   \
+          a = MAX(a, LD(x + i));                                               \
+          b = MAX(b, LD(x + i + 4));                                           \
+          c = MAX(c, LD(x + i + 8));                                           \
+          d = MAX(d, LD(x + i + 12));                                          \
+        }                                                                      \
+        a = MAX(MAX(a, b), MAX(c, d));                                         \
+      }                                                                        \
+      for (; i + 4 <= n; i += 4) a = MAX(a, LD(x + i));                        \
+      a = MAX(a, LD(x + n - 4));                                               \
+      float last[4];                                                           \
+      ST(last, a);                                                             \
+      best = last[0];                                                          \
+      for (int j = 1; j < 4; j++)                                              \
+        if (last[j] > best || last[j] != last[j]) best = last[j];              \
+    } else {                                                                   \
+      for (i = 1; i < n; i++)                                                  \
+        if (x[i] > best || x[i] != x[i]) best = x[i];                          \
+    }                                                                          \
+    *out = best;                                                               \
+  }
+
 #define RELU EACH(RELU_ONE)
 #define RELU_ONE(i) const VEC r##i = IF_GT(DUP(0.0f), v##i, DUP(0.0f), v##i);
 
@@ -179,6 +211,7 @@ void kernel_binary(BINARY_ARGS) { BINARY }
 #define SUB vsubq_f32
 #define ABS vabsq_f32
 #define MIN vminq_f32
+#define MAX vmaxq_f32 // NaN if either is
 #define ROUND vcvtnq_s32_f32
 #define FLOAT vcvtq_f32_s32
 #define POW2(k) vreinterpretq_f32_s32(vshlq_n_s32(vaddq_s32(k, vdupq_n_s32(127)), 23))
@@ -188,6 +221,7 @@ void kernel_binary(BINARY_ARGS) { BINARY }
 void kernel_erf(float *out, const float *x, int64_t n) { MAP(4, ERF) }
 void kernel_gelu(float *out, const float *x, int64_t n) { MAP(4, GELU) }
 void kernel_relu(float *out, const float *x, int64_t n) { MAP(4, RELU) }
+void kernel_max(float *out, const float *x, int64_t n, int64_t rows) { MAX_ROWS }
 
 #if !defined(__clang__) && __GNUC__ < 5
 // GCC 4.8, which builds some arm64 releases, gets each weight to the vector
@@ -202,6 +236,39 @@ void kernel_relu(float *out, const float *x, int64_t n) { MAP(4, RELU) }
 
 void kernel_neon_8x8(KERNEL_ARGS) {
   TILE(ROWS8, 8, 4)
+}
+
+// With three vectors of inputs the 24 sums leave room for two of weights, which
+// takes a fifth of the loads away. 16 sums are only just enough to keep four
+// multipliers busy while each waits for its last result.
+#if defined(__clang__) || __GNUC__ >= 5
+#define LANE(a, x, m) a = vfmaq_laneq_f32(a, x, m < 4 ? w0 : w1, m % 4);
+#else
+#define LANE(a, x, m) FMLA_LANE(a, x, m < 4 ? w0 : w1, m % 4)
+#endif
+#define DECLARE3(m) VEC a##m, b##m, c##m;
+#define FILL3(m) a##m = b##m = c##m = DUP(b[m]);
+#define LOAD3(m) a##m = LD(to + row * m); b##m = LD(to + row * m + 4); c##m = LD(to + row * m + 8);
+#define STEP3(m) LANE(a##m, x0, m) LANE(b##m, x1, m) LANE(c##m, x2, m)
+#define STORE3(m) ST(to + row * m, a##m); ST(to + row * m + 4, b##m); ST(to + row * m + 8, c##m);
+
+void kernel_neon_8x12(KERNEL_ARGS) {
+  for (int64_t p = 0; p < panels; p++) {
+    const float *wp = w + p * stride, *xp = x;
+    float *to = out + p * 8 * row;
+    ROWS8(DECLARE3)
+    if (bias) {
+      const float *b = bias + p * 8;
+      ROWS8(FILL3)
+    } else {
+      ROWS8(LOAD3)
+    }
+    for (int64_t i = 0; i < k; i++, wp += 8, xp += 12) {
+      const VEC x0 = LD(xp), x1 = LD(xp + 4), x2 = LD(xp + 8), w0 = LD(wp), w1 = LD(wp + 4);
+      ROWS8(STEP3)
+    }
+    ROWS8(STORE3)
+  }
 }
 
 #define FMADD1(a, x, s) __builtin_fmaf(x, s, a)
@@ -234,6 +301,8 @@ void kernel_row(float *y, const float *x, const float *a, int64_t step,
 #define SUB _mm_sub_ps
 #define ABS(x) _mm_andnot_ps(_mm_set1_ps(-0.0f), x)
 #define MIN _mm_min_ps // the second one if either is NaN
+// NaN if either is
+#define MAX(a, b) _mm_or_ps(_mm_max_ps(b, a), _mm_cmpunord_ps(b, b))
 #define ROUND _mm_cvtps_epi32
 #define FLOAT _mm_cvtepi32_ps
 #define POW2(k) _mm_castsi128_ps(_mm_slli_epi32(_mm_add_epi32(k, _mm_set1_epi32(127)), 23))
@@ -247,6 +316,7 @@ static inline __m128 sse2_select(__m128 m, __m128 x, __m128 y) {
 void kernel_erf(float *out, const float *x, int64_t n) { MAP(4, ERF) }
 void kernel_gelu(float *out, const float *x, int64_t n) { MAP(4, GELU) }
 void kernel_relu(float *out, const float *x, int64_t n) { MAP(4, RELU) }
+void kernel_max(float *out, const float *x, int64_t n, int64_t rows) { MAX_ROWS }
 
 void kernel_sse2_4x8(KERNEL_ARGS) {
   TILE(ROWS4, 4, 4)
@@ -314,6 +384,7 @@ void kernel_row(float *y, const float *x, const float *a, int64_t step,
 #undef SUB
 #undef ABS
 #undef MIN
+#undef MAX
 #undef ROUND
 #undef FLOAT
 #undef POW2
@@ -393,6 +464,8 @@ void kernel_gather(float *dst, const float *src, int64_t planes, int64_t plane,
     GATHER(4)
   } else if (n == 8) {
     GATHER(8)
+  } else if (n == 12) {
+    GATHER(12)
   } else if (n == 16) {
     GATHER(16)
   }

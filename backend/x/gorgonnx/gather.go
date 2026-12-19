@@ -31,8 +31,9 @@ func gatherOutputShape(dataShape, indicesShape tensor.Shape, axis int) tensor.Sh
 }
 
 // doGather picks the blocks of data that indices name along axis.
-// Everything after axis is contiguous, so each block is one copy.
-func doGather(data *tensor.Dense, indices []int64, indicesShape tensor.Shape, axis int) (*tensor.Dense, error) {
+// Everything after axis is contiguous, so each block is one copy. The result goes
+// into prealloc if it fits.
+func doGather(prealloc gorgonia.Value, data *tensor.Dense, indices []int64, indicesShape tensor.Shape, axis int) (*tensor.Dense, error) {
 	data, err := denseValue(data)
 	if err != nil {
 		return nil, fmt.Errorf("gather: %w", err)
@@ -64,7 +65,7 @@ func doGather(data *tensor.Dense, indices []int64, indicesShape tensor.Shape, ax
 		}
 	}
 
-	result := tensor.New(tensor.WithShape(gatherOutputShape(shape, indicesShape, axis)...), tensor.Of(data.Dtype()))
+	result := reuse(prealloc, gatherOutputShape(shape, indicesShape, axis), data.Dtype())
 	dst, err := elements(result)
 	if err != nil {
 		return nil, fmt.Errorf("gather: %w", err)
@@ -77,6 +78,7 @@ func doGather(data *tensor.Dense, indices []int64, indicesShape tensor.Shape, ax
 
 // gatherOp implements gather for gorgonia's expression graph
 type gatherOp struct {
+	newResult
 	axis         int
 	indices      []int64 // nil if indices come from second input at runtime
 	indicesShape tensor.Shape
@@ -106,6 +108,11 @@ func (g *gatherOp) InferShape(inputs ...gorgonia.DimSizer) (tensor.Shape, error)
 }
 
 func (g *gatherOp) Do(inputs ...gorgonia.Value) (gorgonia.Value, error) {
+	return g.UsePreallocDo(nil, inputs...)
+}
+
+// UsePreallocDo lets the VM choose the memory of the result.
+func (g *gatherOp) UsePreallocDo(prealloc gorgonia.Value, inputs ...gorgonia.Value) (gorgonia.Value, error) {
 	data, ok := inputs[0].(*tensor.Dense)
 	if !ok {
 		return nil, fmt.Errorf("gather: data must be a dense tensor")
@@ -127,7 +134,7 @@ func (g *gatherOp) Do(inputs ...gorgonia.Value) (gorgonia.Value, error) {
 		indicesShape = indicesTensor.Shape()
 	}
 
-	return doGather(data, indices, indicesShape, g.axis)
+	return doGather(prealloc, data, indices, indicesShape, g.axis)
 }
 
 func (g *gatherOp) ReturnsPtr() bool     { return false }
@@ -183,7 +190,7 @@ func (g *gather) apply(gg *Graph, ns ...*Node) error {
 			return fmt.Errorf("gather: data must be a dense tensor")
 		}
 
-		result, err := doGather(dataD, tensorToInt64Slice(indicesTensor), indicesTensor.Shape(), axis)
+		result, err := doGather(nil, dataD, tensorToInt64Slice(indicesTensor), indicesTensor.Shape(), axis)
 		if err != nil {
 			return fmt.Errorf("gather constant: %w", err)
 		}

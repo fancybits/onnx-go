@@ -254,7 +254,7 @@ func (l *loop) apply(g *Graph, ns ...*Node) error {
 			}
 		}
 		var err error
-		ns[nCarried+s].gorgoniaNode, err = gorgonia.Concat(0, expanded...)
+		ns[nCarried+s].gorgoniaNode, err = concatNodes(0, expanded...)
 		if err != nil {
 			return fmt.Errorf("loop: stacking scan output %d: %w", s, err)
 		}

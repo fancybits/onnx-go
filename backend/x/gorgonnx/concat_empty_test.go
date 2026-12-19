@@ -10,8 +10,8 @@ import (
 )
 
 // Concat's empty-tensor workaround lives in concatTensors, the all-constant
-// path. A graph input reaches the symbolic path instead (gorgonia.Concat),
-// which panics on an empty operand. A runtime float32[0] graph input
+// path. A graph input reaches the symbolic path instead (concatOp), where
+// empty operands are dropped. A runtime float32[0] graph input
 // concatenated with a float32[1] initializer must still compute the
 // initializer's element, not crash.
 func TestConcatSymbolicWithEmptyGraphInput(t *testing.T) {
@@ -43,7 +43,7 @@ func TestConcatSymbolicWithEmptyGraphInput(t *testing.T) {
 
 // When every operand on the symbolic path is empty along the concat axis,
 // there is nothing to concatenate. This must be handled degenerately rather
-// than reaching gorgonia.Concat with no operands at all.
+// than reaching concatOp with no operands at all.
 func TestConcatSymbolicAllEmpty(t *testing.T) {
 	m := g2model(&ir.GraphProto{
 		Name: "concat_empty_all",

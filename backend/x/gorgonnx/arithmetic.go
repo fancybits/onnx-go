@@ -32,6 +32,7 @@ func applyArithmetic(g *Graph, op kernel.Binary, n *Node, children []*Node) (boo
 // arithmeticOp computes a op b with ONNX's broadcasting.
 type arithmeticOp struct {
 	pureOp
+	newResult
 	op      kernel.Binary
 	dims    [2]int // of a and b
 	threads *threads
@@ -97,7 +98,7 @@ func (o *arithmeticOp) Do(inputs ...gorgonia.Value) (gorgonia.Value, error) {
 	return o.UsePreallocDo(nil, inputs...)
 }
 
-// UsePreallocDo lets the VM reuse the memory of the previous run.
+// UsePreallocDo lets the VM choose the memory of the result.
 func (o *arithmeticOp) UsePreallocDo(prealloc gorgonia.Value, inputs ...gorgonia.Value) (gorgonia.Value, error) {
 	a, err := denseValue(inputs[0])
 	if err != nil {
