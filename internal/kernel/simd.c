@@ -204,6 +204,39 @@ void kernel_neon_8x8(KERNEL_ARGS) {
   TILE(ROWS8, 8, 4)
 }
 
+// With three vectors of inputs the 24 sums leave room for two of weights, which
+// takes a fifth of the loads away. 16 sums are only just enough to keep four
+// multipliers busy while each waits for its last result.
+#if defined(__clang__) || __GNUC__ >= 5
+#define LANE(a, x, m) a = vfmaq_laneq_f32(a, x, m < 4 ? w0 : w1, m % 4);
+#else
+#define LANE(a, x, m) FMLA_LANE(a, x, m < 4 ? w0 : w1, m % 4)
+#endif
+#define DECLARE3(m) VEC a##m, b##m, c##m;
+#define FILL3(m) a##m = b##m = c##m = DUP(b[m]);
+#define LOAD3(m) a##m = LD(to + row * m); b##m = LD(to + row * m + 4); c##m = LD(to + row * m + 8);
+#define STEP3(m) LANE(a##m, x0, m) LANE(b##m, x1, m) LANE(c##m, x2, m)
+#define STORE3(m) ST(to + row * m, a##m); ST(to + row * m + 4, b##m); ST(to + row * m + 8, c##m);
+
+void kernel_neon_8x12(KERNEL_ARGS) {
+  for (int64_t p = 0; p < panels; p++) {
+    const float *wp = w + p * stride, *xp = x;
+    float *to = out + p * 8 * row;
+    ROWS8(DECLARE3)
+    if (bias) {
+      const float *b = bias + p * 8;
+      ROWS8(FILL3)
+    } else {
+      ROWS8(LOAD3)
+    }
+    for (int64_t i = 0; i < k; i++, wp += 8, xp += 12) {
+      const VEC x0 = LD(xp), x1 = LD(xp + 4), x2 = LD(xp + 8), w0 = LD(wp), w1 = LD(wp + 4);
+      ROWS8(STEP3)
+    }
+    ROWS8(STORE3)
+  }
+}
+
 #define FMADD1(a, x, s) __builtin_fmaf(x, s, a)
 
 void kernel_row(float *y, const float *x, const float *a, int64_t step,
@@ -393,6 +426,8 @@ void kernel_gather(float *dst, const float *src, int64_t planes, int64_t plane,
     GATHER(4)
   } else if (n == 8) {
     GATHER(8)
+  } else if (n == 12) {
+    GATHER(12)
   } else if (n == 16) {
     GATHER(16)
   }
