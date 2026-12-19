@@ -46,4 +46,4 @@ require (
 	gorgonia.org/vecf64 v0.9.0 // indirect
 )
 
-replace gorgonia.org/gorgonia => github.com/fancybits/gorgonia v0.0.0-20261216224338-ada66d835ec5
+replace gorgonia.org/gorgonia => github.com/fancybits/gorgonia v0.0.0-20261219080525-edae42d7201d
