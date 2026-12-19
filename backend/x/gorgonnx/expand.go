@@ -183,7 +183,7 @@ func doExpand(input *tensor.Dense, targetShape tensor.Shape) (*tensor.Dense, err
 	inputShape := input.Shape()
 	outputShape, broadcast := computeBroadcastShape(inputShape, targetShape)
 
-	result := tensor.New(tensor.WithShape(outputShape...), tensor.Of(input.Dtype()))
+	result := newDense(outputShape, input.Dtype())
 
 	// Copy with broadcasting
 	paddedSrcShape := padShapeFront(inputShape, len(outputShape))

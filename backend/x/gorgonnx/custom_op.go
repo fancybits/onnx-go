@@ -65,6 +65,16 @@ func reuse(prealloc gorgonia.Value, shape tensor.Shape, dt tensor.Dtype) *tensor
 	if t, ok := prealloc.(*tensor.Dense); ok && !t.RequiresIterator() && t.Dtype() == dt && sameDims(t.Shape(), shape) {
 		return t
 	}
+	return newDense(shape, dt)
+}
+
+// newDense returns a tensor of zeros. The tensor package allocates one of strings as
+// bytes, in which the garbage collector does not see them: it can free a string that
+// only the tensor has.
+func newDense(shape tensor.Shape, dt tensor.Dtype) *tensor.Dense {
+	if n := shape.TotalSize(); dt == tensor.String && n > 0 {
+		return tensor.New(tensor.WithShape(shape.Clone()...), tensor.WithBacking(make([]string, n)))
+	}
 	return tensor.New(tensor.WithShape(shape.Clone()...), tensor.Of(dt))
 }
 
