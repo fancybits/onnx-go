@@ -2,9 +2,13 @@ package gorgonnx
 
 import (
 	"fmt"
+	"hash"
 
+	"github.com/chewxy/hm"
 	"github.com/owulveryck/onnx-go"
+	"github.com/owulveryck/onnx-go/internal/kernel"
 	"gorgonia.org/gorgonia"
+	"gorgonia.org/tensor"
 )
 
 // https://github.com/onnx/onnx/blob/main/docs/Operators.md#GlobalMaxPool
@@ -36,33 +40,72 @@ func (g *gmp) apply(gg *Graph, ns ...*Node) error {
 		return fmt.Errorf("GlobalMaxPool: input must have at least 3 dimensions (N, C, spatial...)")
 	}
 
-	// Reduce over spatial dimensions (from dim 2 onwards)
-	spatialAxes := make([]int, len(shape)-2)
-	for i := range spatialAxes {
-		spatialAxes[i] = i + 2
-	}
-
 	var err error
-	result := input
-	// Apply max reduction over each spatial axis, in reverse order to preserve indices
-	for i := len(spatialAxes) - 1; i >= 0; i-- {
-		result, err = gorgonia.Max(result, spatialAxes[i])
-		if err != nil {
-			return err
-		}
-	}
-
-	// Reshape to add back the 1-sized spatial dimensions
-	outputShape := make([]int, len(shape))
-	copy(outputShape, shape)
-	for i := 2; i < len(outputShape); i++ {
-		outputShape[i] = 1
-	}
-
-	n.gorgoniaNode, err = gorgonia.Reshape(result, outputShape)
+	n.gorgoniaNode, err = gorgonia.ApplyOp(&globalMaxOp{threads: gg.threads}, input)
 	return err
 }
 
 func (*gmp) init(o onnx.Operation) error {
 	return nil
 }
+
+// globalMaxOp computes the maximum over all dimensions but the first two, which
+// become 1. It is NaN if one of the elements is.
+type globalMaxOp struct {
+	pureOp
+	newResult
+	threads *threads
+}
+
+func (o *globalMaxOp) Arity() int { return 1 }
+
+func (o *globalMaxOp) Type() hm.Type {
+	a := hm.TypeVariable('a')
+	return hm.NewFnType(a, a)
+}
+
+func (o *globalMaxOp) InferShape(inputs ...gorgonia.DimSizer) (tensor.Shape, error) {
+	in, ok := inputs[0].(tensor.Shape)
+	if !ok || len(in) < 3 {
+		return nil, fmt.Errorf("%v: cannot reduce shape %v", o, inputs[0])
+	}
+	shape := in.Clone()
+	for i := range shape[2:] {
+		shape[2+i] = 1
+	}
+	return shape, nil
+}
+
+func (o *globalMaxOp) Do(inputs ...gorgonia.Value) (gorgonia.Value, error) {
+	return o.UsePreallocDo(nil, inputs...)
+}
+
+// UsePreallocDo lets the VM choose the memory of the result.
+func (o *globalMaxOp) UsePreallocDo(prealloc gorgonia.Value, inputs ...gorgonia.Value) (gorgonia.Value, error) {
+	x, err := denseValue(inputs[0])
+	if err != nil {
+		return nil, fmt.Errorf("%v: %w", o, err)
+	}
+	shape, err := o.InferShape(x.Shape())
+	if err != nil {
+		return nil, err
+	}
+	n := x.Shape()[2:].TotalSize()
+	if n == 0 {
+		return nil, fmt.Errorf("%v: no elements in shape %v", o, x.Shape())
+	}
+	out := reuse(prealloc, shape, x.Dtype())
+	switch x.Dtype() {
+	case tensor.Float32:
+		kernel.Max(o.threads.count(), out.Float32s(), x.Float32s(), n)
+	case tensor.Float64:
+		kernel.Max(o.threads.count(), out.Float64s(), x.Float64s(), n)
+	default:
+		return nil, fmt.Errorf("%v: unsupported type %v", o, x.Dtype())
+	}
+	return out, nil
+}
+
+func (o *globalMaxOp) String() string        { return "GlobalMaxPool" }
+func (o *globalMaxOp) WriteHash(h hash.Hash) { writeString(h, o) }
+func (o *globalMaxOp) Hashcode() uint32      { return hashString(o) }

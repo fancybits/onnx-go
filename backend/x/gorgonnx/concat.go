@@ -3,7 +3,9 @@ package gorgonnx
 import (
 	"errors"
 	"fmt"
+	"hash"
 
+	"github.com/chewxy/hm"
 	"github.com/owulveryck/onnx-go"
 	"gorgonia.org/gorgonia"
 	"gorgonia.org/tensor"
@@ -67,12 +69,11 @@ func (a *concat) apply(g *Graph, ns ...*Node) error {
 		return nil
 	}
 
-	// gorgonia.Concat panics on an empty operand (an all-zero-size dense) —
-	// the same bug concatTensors above works around for the all-constant
-	// path. Here at least one input is not a proven constant, so the value
-	// cannot be folded away at build time, but the *shape* of every input is
-	// still static and known now: filter out any input whose concat axis is
-	// zero before handing the rest to gorgonia. This only drops operands
+	// An input that is empty along the axis may have another number of
+	// dimensions than the rest. At least one input is not a proven constant, so
+	// the value cannot be folded away at build time, but the *shape* of every
+	// input is still static and known now: filter out any input whose concat
+	// axis is zero. This only drops operands
 	// that contribute no elements to the result, so it cannot change what
 	// the op computes, and it runs after the constant-provenance check
 	// above, so it cannot turn a non-constant concat into a constant one.
@@ -99,9 +100,111 @@ func (a *concat) apply(g *Graph, ns ...*Node) error {
 	}
 
 	var err error
-	n.gorgoniaNode, err = gorgonia.Concat(axis, symNodes...)
+	n.gorgoniaNode, err = concatNodes(axis, symNodes...)
 	return err
 }
+
+// concatNodes concatenates nodes along axis.
+func concatNodes(axis int, nodes ...*gorgonia.Node) (*gorgonia.Node, error) {
+	if len(nodes) == 1 {
+		return nodes[0], nil
+	}
+	return gorgonia.ApplyOp(&concatOp{axis: axis, inputs: len(nodes)}, nodes...)
+}
+
+type concatOp struct {
+	pureOp
+	newResult
+	axis, inputs int
+}
+
+func (c *concatOp) Arity() int { return c.inputs }
+
+func (c *concatOp) Type() hm.Type {
+	types := make([]hm.Type, c.inputs+1)
+	for i := range types {
+		types[i] = hm.TypeVariable('a')
+	}
+	return hm.NewFnType(types...)
+}
+
+func (c *concatOp) InferShape(inputs ...gorgonia.DimSizer) (tensor.Shape, error) {
+	var out tensor.Shape
+	for i, in := range inputs {
+		shape, ok := in.(tensor.Shape)
+		if !ok || c.axis < 0 || c.axis >= len(shape) {
+			return nil, fmt.Errorf("%v: input %d has shape %v", c, i, in)
+		}
+		if i == 0 {
+			out = shape.Clone()
+			continue
+		}
+		size := out[c.axis] + shape[c.axis]
+		out[c.axis] = shape[c.axis]
+		if !sameDims(out, shape) {
+			return nil, fmt.Errorf("%v: the shapes of the inputs do not match: %v", c, inputs)
+		}
+		out[c.axis] = size
+	}
+	return out, nil
+}
+
+func (c *concatOp) Do(inputs ...gorgonia.Value) (gorgonia.Value, error) {
+	return c.UsePreallocDo(nil, inputs...)
+}
+
+// UsePreallocDo lets the VM choose the memory of the result.
+func (c *concatOp) UsePreallocDo(prealloc gorgonia.Value, inputs ...gorgonia.Value) (gorgonia.Value, error) {
+	in := make([]*tensor.Dense, len(inputs))
+	shapes := make([]gorgonia.DimSizer, len(inputs))
+	for i, v := range inputs {
+		var err error
+		if in[i], err = denseValue(v); err != nil {
+			return nil, fmt.Errorf("%v: %w", c, err)
+		}
+		if in[i].Dtype() != in[0].Dtype() {
+			return nil, fmt.Errorf("%v: inputs of types %v and %v", c, in[0].Dtype(), in[i].Dtype())
+		}
+		shapes[i] = in[i].Shape()
+	}
+	shape, err := c.InferShape(shapes...)
+	if err != nil {
+		return nil, err
+	}
+	out := reuse(prealloc, shape, in[0].Dtype())
+	if shape.TotalSize() == 0 {
+		return out, nil
+	}
+	dst, err := elements(out)
+	if err != nil {
+		return nil, fmt.Errorf("%v: %w", c, err)
+	}
+
+	// Each input is one block for every step along the dimensions before axis.
+	blocks, row := shape[:c.axis].TotalSize(), shape[c.axis:].TotalSize()
+	at := 0
+	for _, t := range in {
+		n := t.Shape()[c.axis:].TotalSize()
+		if n == 0 {
+			continue
+		}
+		src, err := elements(t)
+		if err != nil {
+			return nil, fmt.Errorf("%v: %w", c, err)
+		}
+		if !copyBlocks(dst, src, at, row, n, blocks) {
+			return nil, fmt.Errorf("%v: unsupported type %v", c, out.Dtype())
+		}
+		at += n
+	}
+	return out, nil
+}
+
+func (c *concatOp) String() string {
+	return fmt.Sprintf("Concat(axis %d of %d inputs)", c.axis, c.inputs)
+}
+func (c *concatOp) WriteHash(h hash.Hash) { writeString(h, c) }
+func (c *concatOp) Hashcode() uint32      { return hashString(c) }
 
 // concatTensors concatenates constant tensors along the specified axis. Every
 // child must carry compile-time constant provenance; callers establish that.

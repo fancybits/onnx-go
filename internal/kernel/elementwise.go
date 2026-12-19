@@ -45,6 +45,30 @@ func reluGo[T Float](out, x []T) {
 	}
 }
 
+// Max sets out to the largest element of each row of x, which has n of them per
+// element of out, with up to the given number of threads. It is NaN if one of them
+// is. n must not be 0.
+func Max[T Float](threads int, out, x []T, n int) {
+	t := bestTile[T]()
+	parallel(limit(threads, len(x), minElements), len(out), func(_, from, to int) { t.max(out[from:to], x[from*n:to*n], n) })
+}
+
+func maxGo[T Float](out, x []T, n int) {
+	for i := range out {
+		row := x[i*n:][:n]
+		best := row[0]
+		for _, v := range row[1:] {
+			if v > best || v != v { // which holds only for NaN
+				best = v
+			}
+			if best != best {
+				break
+			}
+		}
+		out[i] = best
+	}
+}
+
 // Binary is an operation on two numbers.
 type Binary byte
 

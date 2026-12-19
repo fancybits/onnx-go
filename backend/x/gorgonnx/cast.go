@@ -57,9 +57,6 @@ func (c *castOp) UsePreallocDo(prealloc gorgonia.Value, inputs ...gorgonia.Value
 	if err != nil {
 		return nil, fmt.Errorf("cast: %w", err)
 	}
-	if input.Dtype() == c.to {
-		return input.Clone().(tensor.Tensor), nil
-	}
 	result := reuse(prealloc, input.Shape(), c.to)
 	src, err := elements(input)
 	if err != nil {
@@ -68,6 +65,9 @@ func (c *castOp) UsePreallocDo(prealloc gorgonia.Value, inputs ...gorgonia.Value
 	dst, err := elements(result)
 	if err != nil {
 		return nil, fmt.Errorf("cast: %w", err)
+	}
+	if n := input.Shape().TotalSize(); input.Dtype() == c.to && copyBlocks(dst, src, 0, n, n, 1) {
+		return result, nil
 	}
 	if !convert(dst, src, input.Shape().TotalSize()) {
 		return nil, fmt.Errorf("cast: cannot convert %v to %v", input.Dtype(), c.to)

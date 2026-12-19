@@ -48,6 +48,9 @@ kernel_erf_fn kernel_avx2_relu(void);
 kernel_binary_fn kernel_avx2_binary(void);
 #endif
 
+// out[i] = the largest of the n elements of row i of x, or NaN if one of them is
+void kernel_max(float *out, const float *x, int64_t n, int64_t rows);
+
 // Copies n elements, 4, 8, 12 or 16, for each of kw steps of dx in each of kh steps of
 // dy in each of the planes, one after the other.
 void kernel_gather(float *dst, const float *src, int64_t planes, int64_t plane,

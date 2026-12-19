@@ -46,6 +46,13 @@ func simdErf(f C.kernel_erf_fn) func(out, x []float32) {
 	}
 }
 
+func simdMax(out, x []float32, n int) {
+	if len(out) > 0 {
+		_ = x[len(out)*n-1]
+		C.kernel_max((*C.float)(&out[0]), (*C.float)(&x[0]), C.int64_t(n), C.int64_t(len(out)))
+	}
+}
+
 func simdBinary(f C.kernel_binary_fn) func(op Binary, out []float32, n int, a, b operand[float32]) {
 	return func(op Binary, out []float32, n int, a, b operand[float32]) {
 		if len(out) < 16 { // the call would take longer
