@@ -22,6 +22,12 @@ func (pureOp) ReturnsPtr() bool     { return false }
 func (pureOp) CallsExtern() bool    { return false }
 func (pureOp) OverwritesInput() int { return -1 }
 
+// newResult is for an op whose result never shares memory with its inputs and that
+// has a UsePreallocDo. The VM then hands it memory to write to.
+type newResult struct{}
+
+func (newResult) ResultIsNew() {}
+
 // hashString hashes an op's String. Gorgonia merges nodes whose ops hash the
 // same and whose inputs are the same, so the string has to contain every
 // parameter the result depends on.
@@ -53,8 +59,8 @@ func denseValue(v gorgonia.Value) (*tensor.Dense, error) {
 	return nil, fmt.Errorf("expected a dense tensor, got %T", v)
 }
 
-// reuse returns prealloc, which the VM passes to UsePreallocDo, if it is a tensor
-// of this shape and type, and a new one if not. What is in it is undefined.
+// reuse returns prealloc, the memory the VM has for a result, if it is a tensor of
+// this shape and type, and a new one if not. What is in it is undefined.
 func reuse(prealloc gorgonia.Value, shape tensor.Shape, dt tensor.Dtype) *tensor.Dense {
 	if t, ok := prealloc.(*tensor.Dense); ok && !t.RequiresIterator() && t.Dtype() == dt && sameDims(t.Shape(), shape) {
 		return t

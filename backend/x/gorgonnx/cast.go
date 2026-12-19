@@ -20,6 +20,7 @@ func init() {
 
 // castOp is a custom Gorgonia Op that converts tensor types
 type castOp struct {
+	newResult
 	to tensor.Dtype
 }
 
@@ -44,6 +45,11 @@ func (c *castOp) InferShape(inputs ...gorgonia.DimSizer) (tensor.Shape, error) {
 }
 
 func (c *castOp) Do(inputs ...gorgonia.Value) (gorgonia.Value, error) {
+	return c.UsePreallocDo(nil, inputs...)
+}
+
+// UsePreallocDo lets the VM choose the memory of the result.
+func (c *castOp) UsePreallocDo(prealloc gorgonia.Value, inputs ...gorgonia.Value) (gorgonia.Value, error) {
 	if len(inputs) != 1 {
 		return nil, fmt.Errorf("cast: expected 1 input, got %d", len(inputs))
 	}
@@ -54,7 +60,7 @@ func (c *castOp) Do(inputs ...gorgonia.Value) (gorgonia.Value, error) {
 	if input.Dtype() == c.to {
 		return input.Clone().(tensor.Tensor), nil
 	}
-	result := tensor.New(tensor.WithShape(input.Shape().Clone()...), tensor.Of(c.to))
+	result := reuse(prealloc, input.Shape(), c.to)
 	src, err := elements(input)
 	if err != nil {
 		return nil, fmt.Errorf("cast: %w", err)

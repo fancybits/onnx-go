@@ -125,6 +125,7 @@ func doSlice(prealloc gorgonia.Value, input *tensor.Dense, starts, ends, axes, s
 // and takes two slices for the same if their bounds differ by multiples of 256.
 type sliceOp struct {
 	pureOp
+	newResult
 	starts []int64
 	ends   []int64
 	axes   []int64
@@ -161,7 +162,7 @@ func (s *sliceOp) Do(inputs ...gorgonia.Value) (gorgonia.Value, error) {
 	return s.UsePreallocDo(nil, inputs...)
 }
 
-// UsePreallocDo lets the VM reuse the memory of the previous run.
+// UsePreallocDo lets the VM choose the memory of the result.
 func (s *sliceOp) UsePreallocDo(prealloc gorgonia.Value, inputs ...gorgonia.Value) (gorgonia.Value, error) {
 	input, err := denseValue(inputs[0])
 	if err != nil {

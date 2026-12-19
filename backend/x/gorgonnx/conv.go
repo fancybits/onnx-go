@@ -120,6 +120,7 @@ func (c *conv) apply(g *Graph, ns ...*Node) error {
 // a bias (Out) if it has one.
 type convOp struct {
 	pureOp
+	newResult
 	window
 	group    int
 	bias     bool
@@ -193,7 +194,7 @@ func (c *convOp) Do(inputs ...gorgonia.Value) (gorgonia.Value, error) {
 	return c.UsePreallocDo(nil, inputs...)
 }
 
-// UsePreallocDo lets the VM reuse the memory of the previous run.
+// UsePreallocDo lets the VM choose the memory of the result.
 func (c *convOp) UsePreallocDo(prealloc gorgonia.Value, inputs ...gorgonia.Value) (gorgonia.Value, error) {
 	in, shapes := make([]*tensor.Dense, len(inputs)), make([]tensor.Shape, len(inputs))
 	for i, v := range inputs {

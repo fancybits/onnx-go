@@ -162,6 +162,7 @@ func flattenBatch(x *gorgonia.Node, own, batch, matrix tensor.Shape) (*gorgonia.
 // in every run.
 type constMatMulOp struct {
 	pureOp
+	newResult
 	dims    int // of x
 	threads *threads
 
@@ -190,7 +191,7 @@ func (m *constMatMulOp) Do(inputs ...gorgonia.Value) (gorgonia.Value, error) {
 	return m.UsePreallocDo(nil, inputs...)
 }
 
-// UsePreallocDo lets the VM reuse the memory of the previous run.
+// UsePreallocDo lets the VM choose the memory of the result.
 func (m *constMatMulOp) UsePreallocDo(prealloc gorgonia.Value, inputs ...gorgonia.Value) (gorgonia.Value, error) {
 	x, err := denseValue(inputs[0])
 	if err != nil {

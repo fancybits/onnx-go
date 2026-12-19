@@ -74,6 +74,7 @@ func (b *batchnorm) apply(g *Graph, ns ...*Node) error {
 // channel. Its inputs are x, scale, bias, mean and variance.
 type batchnormOp struct {
 	pureOp
+	newResult
 	epsilon float32
 	rank    int // of x
 }
@@ -96,6 +97,11 @@ func (b *batchnormOp) InferShape(inputs ...gorgonia.DimSizer) (tensor.Shape, err
 }
 
 func (b *batchnormOp) Do(inputs ...gorgonia.Value) (gorgonia.Value, error) {
+	return b.UsePreallocDo(nil, inputs...)
+}
+
+// UsePreallocDo lets the VM choose the memory of the result.
+func (b *batchnormOp) UsePreallocDo(prealloc gorgonia.Value, inputs ...gorgonia.Value) (gorgonia.Value, error) {
 	if len(inputs) != b.Arity() {
 		return nil, fmt.Errorf("batchnorm: expected %d inputs, got %d", b.Arity(), len(inputs))
 	}
@@ -119,7 +125,7 @@ func (b *batchnormOp) Do(inputs ...gorgonia.Value) (gorgonia.Value, error) {
 			return nil, fmt.Errorf("batchnorm: parameter of shape %v does not fit %d channels", param.Shape(), channels)
 		}
 	}
-	out := tensor.New(tensor.WithShape(x.Shape().Clone()...), tensor.Of(x.Dtype()))
+	out := reuse(prealloc, x.Shape(), x.Dtype())
 	plane := 1
 	for _, d := range x.Shape()[2:] {
 		plane *= d

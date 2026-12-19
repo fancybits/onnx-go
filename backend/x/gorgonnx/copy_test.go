@@ -145,7 +145,7 @@ func TestGatherChecksIndices(t *testing.T) {
 		axis  int
 		index int64
 	}{{0, 2}, {0, -3}, {1, 3}, {1, -4}, {1, math.MaxInt64}, {2, 0}} {
-		_, err := doGather(x, []int64{tc.index}, tensor.Shape{1}, tc.axis)
+		_, err := doGather(nil, x, []int64{tc.index}, tensor.Shape{1}, tc.axis)
 		require.Error(t, err, "%+v", tc)
 	}
 }

@@ -91,6 +91,7 @@ func transposeNode(x *gorgonia.Node, perm []int) (*gorgonia.Node, error) {
 // position of every element and then copies all of them a second time.
 type transposeOp struct {
 	pureOp
+	newResult
 	perm []int
 }
 
@@ -114,6 +115,11 @@ func (t *transposeOp) InferShape(inputs ...gorgonia.DimSizer) (tensor.Shape, err
 }
 
 func (t *transposeOp) Do(inputs ...gorgonia.Value) (gorgonia.Value, error) {
+	return t.UsePreallocDo(nil, inputs...)
+}
+
+// UsePreallocDo lets the VM choose the memory of the result.
+func (t *transposeOp) UsePreallocDo(prealloc gorgonia.Value, inputs ...gorgonia.Value) (gorgonia.Value, error) {
 	x, err := denseValue(inputs[0])
 	if err != nil {
 		return nil, fmt.Errorf("%v: %w", t, err)
@@ -122,7 +128,7 @@ func (t *transposeOp) Do(inputs ...gorgonia.Value) (gorgonia.Value, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := tensor.New(tensor.WithShape(shape...), tensor.Of(x.Dtype()))
+	out := reuse(prealloc, shape, x.Dtype())
 	if shape.TotalSize() == 0 {
 		return out, nil
 	}
