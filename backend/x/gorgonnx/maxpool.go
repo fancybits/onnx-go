@@ -8,6 +8,7 @@ import (
 
 	"github.com/chewxy/hm"
 	"github.com/owulveryck/onnx-go"
+	"github.com/owulveryck/onnx-go/internal/kernel"
 	"gorgonia.org/gorgonia"
 	"gorgonia.org/tensor"
 )
@@ -78,36 +79,8 @@ func (c *maxpool) apply(g *Graph, ns ...*Node) error {
 	}
 
 	var err error
-	plain := true
-	for _, d := range w.dilation {
-		plain = plain && d == 1
-	}
-	if !plain || len(shape) > 4 {
-		n.gorgoniaNode, err = gorgonia.ApplyOp(&maxPoolOp{window: w, rank: len(shape)}, x)
-		return err
-	}
-
-	oneD := len(shape) == 3
-	if oneD {
-		w.as2D()
-		if x, err = gorgonia.Reshape(x, tensor.Shape{shape[0], shape[1], 1, shape[2]}); err != nil {
-			return err
-		}
-	}
-	// Gorgonia takes the padding in pairs, and offsets the window by the second
-	// of each.
-	pads := []int{w.end[0], w.begin[0], w.end[1], w.begin[1]}
-	if x, err = gorgonia.MaxPool2D(x, w.kernel, pads, w.stride); err != nil {
-		return err
-	}
-	if oneD {
-		out := x.Shape()
-		if x, err = gorgonia.Reshape(x, tensor.Shape{out[0], out[1], out[3]}); err != nil {
-			return err
-		}
-	}
-	n.gorgoniaNode = x
-	return nil
+	n.gorgoniaNode, err = gorgonia.ApplyOp(&maxPoolOp{window: w, rank: len(shape), threads: g.threads}, x)
+	return err
 }
 
 // extendEnd applies ceil_mode by setting the end padding to what the last
@@ -126,13 +99,14 @@ func (w *window) extendEnd(spatial []int) {
 	}
 }
 
-// maxPoolOp pools over any number of dimensions and supports dilation, neither
-// of which gorgonia.MaxPool2D does.
+// maxPoolOp pools over any number of dimensions. gorgonia.MaxPool2D only does two,
+// without dilation, and may use every core, whatever SetThreads says.
 type maxPoolOp struct {
 	pureOp
 	newResult
 	window
-	rank int // of the input
+	rank    int // of the input
+	threads *threads
 }
 
 func (p *maxPoolOp) Arity() int { return 1 }
@@ -173,6 +147,16 @@ func (p *maxPoolOp) UsePreallocDo(prealloc gorgonia.Value, inputs ...gorgonia.Va
 		return nil, err
 	}
 	out := reuse(prealloc, shape, x.Dtype())
+	if pool, ok := p.plain(x.Shape()[2:], shape[2:]); ok {
+		switch x.Dtype() {
+		case tensor.Float32:
+			kernel.MaxPool(p.threads.count(), pool, out.Float32s(), x.Float32s())
+			return out, nil
+		case tensor.Float64:
+			kernel.MaxPool(p.threads.count(), pool, out.Float64s(), x.Float64s())
+			return out, nil
+		}
+	}
 	switch x.Dtype() {
 	case tensor.Float32:
 		maxPoolPlanes(&p.window, out.Float32s(), x.Float32s(), shape[2:], x.Shape()[2:], float32(math.Inf(-1)))
@@ -182,6 +166,27 @@ func (p *maxPoolOp) UsePreallocDo(prealloc gorgonia.Value, inputs ...gorgonia.Va
 		return nil, fmt.Errorf("%v: unsupported type %v", p, x.Dtype())
 	}
 	return out, nil
+}
+
+// plain describes the window for kernel.MaxPool, if that can compute it.
+func (p *maxPoolOp) plain(in, out tensor.Shape) (kernel.Pool, bool) {
+	if len(in) > 2 {
+		return kernel.Pool{}, false
+	}
+	for _, d := range p.dilation {
+		if d != 1 {
+			return kernel.Pool{}, false
+		}
+	}
+	last := len(in) - 1
+	pool := kernel.Pool{
+		H: 1, OH: 1, KH: 1, StrideH: 1,
+		W: in[last], OW: out[last], KW: p.kernel[last], PadW: p.begin[last], StrideW: p.stride[last],
+	}
+	if last == 1 {
+		pool.H, pool.OH, pool.KH, pool.PadH, pool.StrideH = in[0], out[0], p.kernel[0], p.begin[0], p.stride[0]
+	}
+	return pool, true
 }
 
 // maxPoolPlanes pools each channel of each batch item. lowest is returned for a
