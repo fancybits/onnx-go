@@ -106,7 +106,7 @@ func checkOp(t *testing.T, op gorgonia.Op, want *tensor.Dense, inputs ...*tensor
 	got, err := op.Do(values...)
 	require.NoError(t, err, "%v of %v %v", op, inputs[0].Dtype(), inputs[0].Shape())
 	sameBits(t, want, got, "%+v of %v %v", op, inputs[0].Dtype(), inputs[0].Shape())
-	if op, ok := op.(gorgonia.NewResultDoer); ok {
+	if op, ok := op.(gorgonia.OwnsResultOp); ok {
 		used := randomDense(rand.New(rand.NewSource(2)), want.Dtype(), want.Shape()...)
 		got, err := op.UsePreallocDo(used, values...)
 		require.NoError(t, err)
