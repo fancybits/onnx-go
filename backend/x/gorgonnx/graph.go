@@ -53,9 +53,14 @@ func (g *Graph) SetThreads(n int) {
 
 // SetReuseResults sets whether a run may write its results to the memory of those of
 // the run before, which saves allocating it. Without it, the default, they stay as
-// they are. A result can be an input of the next run, which copies it first. It takes
-// effect when the graph is built, so call it before the first Run.
-func (g *Graph) SetReuseResults(reuse bool) { g.reuseResults = reuse }
+// they are. A result can be an input of the next run, which copies it first: set the
+// input again after changing what the result holds. It must not be called during a run.
+func (g *Graph) SetReuseResults(reuse bool) {
+	if reuse != g.reuseResults {
+		g.closeVM() // it is compiled for one or the other
+	}
+	g.reuseResults = reuse
+}
 
 // opsetBefore reports whether the model declares a default operator set older
 // than version. A graph assembled without one follows the current semantics.

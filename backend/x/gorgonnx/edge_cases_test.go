@@ -468,3 +468,40 @@ func (f *failing) Do(inputs ...gorgonia.Value) (gorgonia.Value, error) {
 }
 
 func (*failing) String() string { return "Fail" }
+
+// Whether results are reused can change between runs.
+func TestChangeReuseResults(t *testing.T) {
+	for _, reuse := range []bool{false, true} {
+		g, m := graphModel(t, []int64{2, 2}, []*ir.TensorProto{floatInit("one", []int64{1}, 1)}, []string{"y", "z"},
+			opNode("Flatten", []string{"x"}, []string{"y"}), opNode("Add", []string{"x", "one"}, []string{"z"}))
+		in := []float32{0, 0, 0, 0}
+		run := func(want float32) *tensor.Dense {
+			require.NoError(t, g.Run())
+			out, err := m.GetOutputTensors()
+			require.NoError(t, err)
+			require.Equal(t, []float32{want, want, want, want}, out[0].Data())
+			require.Equal(t, []float32{want + 1, want + 1, want + 1, want + 1}, out[1].Data())
+			return out[1].(*tensor.Dense)
+		}
+		fill := func(v float32) {
+			for i := range in {
+				in[i] = v
+			}
+		}
+		g.SetReuseResults(reuse)
+		require.NoError(t, m.SetInput(0, dense([]int{2, 2}, in)))
+		run(0)
+		g.SetReuseResults(!reuse)
+		for i := 1; i < 4; i++ {
+			fill(float32(i))
+			run(float32(i))
+		}
+		z := run(3)
+		g.SetReuseResults(reuse)
+		for i := 4; i < 8; i++ {
+			require.NoError(t, m.SetInput(0, z))
+			z = run(float32(i))
+			g.SetReuseResults(i%2 == 0)
+		}
+	}
+}
