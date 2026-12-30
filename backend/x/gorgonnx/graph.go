@@ -41,9 +41,9 @@ func (t *threads) count() int {
 // SetThreads sets how many threads an operator of this graph may use, the one
 // that calls Run included. The default is 1. Results do not depend on it.
 //
-// Conv, MatMul with a constant matrix, Add, Sub, Mul, Div, Erf, Relu and
-// LeakyRelu use more than one, if there is enough to do. Operators still run one
-// after the other. It must not be called during a run.
+// Conv, MatMul, Gemm, Add, Sub, Mul, Div, Erf, Relu, LeakyRelu, MaxPool,
+// GlobalMaxPool and GlobalAveragePool use more than one, if there is enough to do.
+// Operators still run one after the other. It must not be called during a run.
 func (g *Graph) SetThreads(n int) {
 	if g.threads == nil {
 		g.threads = new(threads)

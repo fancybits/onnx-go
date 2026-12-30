@@ -131,13 +131,19 @@ func pack[T Float](t tile[T], w []T, outputs, outputStride, k, termStride int, b
 	p := &weights[T]{tile: t, outputs: outputs, k: k, panels: (outputs + t.m - 1) / t.m}
 	p.data, p.bias = make([]T, p.panels*k*t.m), make([]T, p.panels*t.m)
 	copy(p.bias, bias)
-	for o := 0; o < outputs; o++ {
-		dst := p.data[o/t.m*k*t.m+o%t.m:]
+	p.fill(w, outputStride, termStride)
+	return p
+}
+
+// fill replaces the weights, but not the bias.
+func (p *weights[T]) fill(w []T, outputStride, termStride int) {
+	m, k := p.tile.m, p.k
+	for o := 0; o < p.outputs; o++ {
+		dst := p.data[o/m*k*m+o%m:]
 		for i := 0; i < k; i++ {
-			dst[i*t.m] = w[o*outputStride+i*termStride]
+			dst[i*m] = w[o*outputStride+i*termStride]
 		}
 	}
-	return p
 }
 
 // scratch holds the gathered inputs and the sums of a tile.
@@ -179,7 +185,8 @@ func (w *weights[T]) sum(out []T, row int, x []T, first, last int) {
 	}
 }
 
-// MatMul multiplies matrices with a right operand that stays the same.
+// MatMul multiplies matrices with a right operand that stays the same until Set
+// replaces it.
 type MatMul[T Float] struct {
 	w       *weights[T]
 	scratch []scratch[T] // one per thread
@@ -189,6 +196,9 @@ type MatMul[T Float] struct {
 func NewMatMul[T Float](w []T, k, n int) *MatMul[T] {
 	return &MatMul[T]{w: pack(tileFor[T](n, k), w, n, 1, k, n, nil)}
 }
+
+// Set replaces the right operand by w, which has the same shape.
+func (m *MatMul[T]) Set(w []T) { m.w.fill(w, 1, m.w.outputs) }
 
 // Run sets out, which is (m, n), to the product of a, which is (m, k), and the
 // matrix m was made for, with up to the given number of threads.

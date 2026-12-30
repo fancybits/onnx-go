@@ -4,13 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"hash"
-	"hash/fnv"
 
 	"github.com/chewxy/hm"
 	"github.com/owulveryck/onnx-go"
-	"gonum.org/v1/gonum/blas"
-	"gonum.org/v1/gonum/blas/blas32"
-	"gonum.org/v1/gonum/blas/blas64"
 	"gorgonia.org/gorgonia"
 	"gorgonia.org/tensor"
 )
@@ -29,10 +25,17 @@ func newGemm() operator {
 }
 
 type gemm struct {
+	pureOp
+	newResult
 	alpha  float32 // Scalar multiplier for the product of input tensors A * B. default is 1.0
 	beta   float32 // Scalar multiplier for input tensor C. default is 1.0
 	transA bool    // Whether A should be transposed
 	transB bool    // Whether B should be transposed
+
+	constant  bool // B is the same in every run
+	threads   *threads
+	product32 product[float32]
+	product64 product[float64]
 }
 
 func (o *gemm) Arity() int {
@@ -70,158 +73,102 @@ func (o *gemm) InferShape(inputs ...gorgonia.DimSizer) (tensor.Shape, error) {
 }
 
 func (o *gemm) Do(inputs ...gorgonia.Value) (gorgonia.Value, error) {
-	if len(inputs) < 2 {
-		return nil, errors.New("gemm: requires at least 2 inputs")
+	return o.UsePreallocDo(nil, inputs...)
+}
+
+// UsePreallocDo lets the VM choose the memory of the result.
+func (o *gemm) UsePreallocDo(prealloc gorgonia.Value, inputs ...gorgonia.Value) (gorgonia.Value, error) {
+	if len(inputs) != 3 {
+		return nil, fmt.Errorf("gemm: expected 3 inputs, got %d", len(inputs))
 	}
-	var a tensor.Tensor
-	var ok bool
-	if a, ok = inputs[0].(tensor.Tensor); !ok {
-		return nil, errors.New("gemm: not a tensor")
+	in := make([]*tensor.Dense, len(inputs))
+	for i, v := range inputs {
+		var err error
+		if in[i], err = denseValue(v); err != nil {
+			return nil, fmt.Errorf("gemm: %w", err)
+		}
+		if in[i].Dtype() != in[0].Dtype() {
+			return nil, fmt.Errorf("gemm: inputs of types %v and %v", in[0].Dtype(), in[i].Dtype())
+		}
 	}
-	switch a.Dtype() {
-	case gorgonia.Float32:
-		return o.do32(inputs...)
-	case gorgonia.Float64:
-		return o.do64(inputs...)
+	shape, err := o.InferShape(in[0].Shape(), in[1].Shape())
+	if err != nil {
+		return nil, err
+	}
+	rowStride, colStride, err := biasStrides(in[2].Shape(), shape[0], shape[1])
+	if err != nil {
+		return nil, err
+	}
+	kA, kB := in[0].Shape()[1], in[1].Shape()[0]
+	if o.transA {
+		kA = in[0].Shape()[0]
+	}
+	if o.transB {
+		kB = in[1].Shape()[1]
+	}
+	if kA != kB {
+		return nil, fmt.Errorf("gemm: shapes %v and %v do not fit", in[0].Shape(), in[1].Shape())
+	}
+	out := reuse(prealloc, shape, in[0].Dtype())
+	switch out.Dtype() {
+	case tensor.Float32:
+		o.product32.gemm(o, out.Float32s(), in[0].Float32s(), in[1].Float32s(), in[2].Float32s(), kA, shape[1], rowStride, colStride)
+	case tensor.Float64:
+		o.product64.gemm(o, out.Float64s(), in[0].Float64s(), in[1].Float64s(), in[2].Float64s(), kA, shape[1], rowStride, colStride)
 	default:
 		return nil, errors.New("gemm: type not handled")
 	}
+	return out, nil
 }
 
-func (o *gemm) do32(inputs ...gorgonia.Value) (gorgonia.Value, error) {
-	a, b, c, err := gorgoniaValueToTensors(inputs...)
-	if err != nil {
-		return nil, err
+// gemm sets out, which has n columns, to alpha * A' * B' + beta * C. A' has k.
+func (p *product[T]) gemm(o *gemm, out, a, b, c []T, k, n, rowStride, colStride int) {
+	if len(out) == 0 {
+		return
 	}
-
-	s, err := o.InferShape(a.Shape(), b.Shape())
-	if err != nil {
-		return nil, err
-	}
-	m := s[0]
-	n := s[1]
-
-	// BLAS accumulates into its output, so the result starts out as the bias.
-	// It must not be the bias tensor's own memory: that may be an initializer,
-	// and the next run would add to this run's result.
-	backend := make([]float32, m*n)
-	beta := o.beta
-	if c == nil {
-		// No bias: nothing to add to the product.
-		beta = 0
-	} else {
-		bias, ok := c.Data().([]float32)
-		if !ok {
-			return nil, fmt.Errorf("gemm: bias is %T, expected []float32", c.Data())
-		}
-		rowStride, colStride, err := biasStrides(c.Shape(), m, n)
-		if err != nil {
-			return nil, err
-		}
-		for i := 0; i < m; i++ {
-			for j := 0; j < n; j++ {
-				backend[i*n+j] = bias[i*rowStride+j*colStride]
-			}
-		}
-	}
-
-	transA := blas.NoTrans
-	transB := blas.NoTrans
 	if o.transA {
-		transA = blas.Trans
+		a = transposed(a, len(out)/n)
 	}
-	if o.transB {
-		transB = blas.Trans
+	if !o.constant || p.MatMul == nil {
+		if o.transB {
+			b = transposed(b, k)
+		}
+		p.set(b, k, n)
 	}
-	blas32.Gemm(transA, transB, o.alpha,
-		blas32.General{
-			Rows:   a.Shape()[0],
-			Cols:   a.Shape()[1],
-			Stride: a.Strides()[0],
-			Data:   a.Data().([]float32),
-		},
-		blas32.General{
-			Rows:   b.Shape()[0],
-			Cols:   b.Shape()[1],
-			Stride: b.Strides()[0],
-			Data:   b.Data().([]float32),
-		},
-		beta,
-		blas32.General{
-			Rows:   m,
-			Cols:   n,
-			Stride: n,
-			Data:   backend,
-		})
-	return tensor.New(tensor.WithShape(m, n), tensor.WithBacking(backend)), nil
+	p.Run(o.threads.count(), out, a)
+
+	alpha, beta := T(o.alpha), T(o.beta)
+	if alpha == 1 && beta == 0 {
+		return
+	}
+	for i := 0; i*n < len(out); i++ {
+		row := out[i*n : (i+1)*n]
+		if beta == 0 { // Whatever is in C, also NaN
+			for j := range row {
+				row[j] *= alpha
+			}
+			continue
+		}
+		for j := range row {
+			row[j] = alpha*row[j] + beta*c[i*rowStride+j*colStride]
+		}
+	}
 }
-func (o *gemm) do64(inputs ...gorgonia.Value) (gorgonia.Value, error) {
-	a, b, c, err := gorgoniaValueToTensors(inputs...)
-	if err != nil {
-		return nil, err
-	}
 
-	s, err := o.InferShape(a.Shape(), b.Shape())
-	if err != nil {
-		return nil, err
+// transposed returns a copy of the matrix x, which has this many columns, with its
+// rows and columns swapped.
+func transposed[T any](x []T, cols int) []T {
+	out := make([]T, len(x))
+	if len(x) == 0 {
+		return out
 	}
-	m := s[0]
-	n := s[1]
-
-	// BLAS accumulates into its output, so the result starts out as the bias.
-	// It must not be the bias tensor's own memory: that may be an initializer,
-	// and the next run would add to this run's result.
-	backend := make([]float64, m*n)
-	beta := float64(o.beta)
-	if c == nil {
-		// No bias: nothing to add to the product.
-		beta = 0
-	} else {
-		bias, ok := c.Data().([]float64)
-		if !ok {
-			return nil, fmt.Errorf("gemm: bias is %T, expected []float64", c.Data())
-		}
-		rowStride, colStride, err := biasStrides(c.Shape(), m, n)
-		if err != nil {
-			return nil, err
-		}
-		for i := 0; i < m; i++ {
-			for j := 0; j < n; j++ {
-				backend[i*n+j] = bias[i*rowStride+j*colStride]
-			}
+	rows := len(x) / cols
+	for i := 0; i < rows; i++ {
+		for j, v := range x[i*cols : (i+1)*cols] {
+			out[j*rows+i] = v
 		}
 	}
-
-	transA := blas.NoTrans
-	transB := blas.NoTrans
-	if o.transA {
-		transA = blas.Trans
-	}
-	if o.transB {
-		transB = blas.Trans
-	}
-	blas64.Gemm(transA, transB, float64(o.alpha),
-		blas64.General{
-			Rows:   a.Shape()[0],
-			Cols:   a.Shape()[1],
-			Stride: a.Strides()[0],
-			Data:   a.Data().([]float64),
-		},
-		blas64.General{
-			Rows:   b.Shape()[0],
-			Cols:   b.Shape()[1],
-			Stride: b.Strides()[0],
-			Data:   b.Data().([]float64),
-		},
-		beta,
-		blas64.General{
-			Rows:   m,
-			Cols:   n,
-			Stride: n,
-			Data:   backend,
-		})
-
-	return tensor.New(tensor.WithShape(m, n), tensor.WithBacking(backend)), nil
+	return out
 }
 
 // biasStrides returns how far to move in the bias for each row and column of
@@ -248,48 +195,16 @@ func biasStrides(shape tensor.Shape, m, n int) (row, col int, err error) {
 	return row, col, nil
 }
 
-func gorgoniaValueToTensors(inputs ...gorgonia.Value) (tensor.Tensor, tensor.Tensor, tensor.Tensor, error) {
-	var a, b, c tensor.Tensor
-	var ok bool
-	if a, ok = inputs[0].(tensor.Tensor); !ok {
-		return nil, nil, nil, errors.New("gemm: input A is not a tensor")
-	}
-	if b, ok = inputs[1].(tensor.Tensor); !ok {
-		return nil, nil, nil, errors.New("gemm: input B is not a tensor")
-	}
-	// C (bias) is optional
-	if len(inputs) > 2 {
-		if c, ok = inputs[2].(tensor.Tensor); !ok {
-			return nil, nil, nil, errors.New("gemm: input C is not a tensor")
-		}
-	}
-	return a, b, c, nil
-}
-
-func (*gemm) ReturnsPtr() bool {
-	return true
-}
-
-func (*gemm) CallsExtern() bool {
-	return false
-}
-
-func (*gemm) OverwritesInput() int {
-	return -1
-}
-
 func (o *gemm) WriteHash(h hash.Hash) {
-	fmt.Fprintf(h, "gemm-%v-%v-%v-%v", o.transA, o.transB, o.alpha, o.beta)
+	writeString(h, o)
 }
 
 func (o *gemm) Hashcode() uint32 {
-	h := fnv.New32a()
-	o.WriteHash(h)
-	return h.Sum32()
+	return hashString(o)
 }
 
 func (o *gemm) String() string {
-	return fmt.Sprintf("gemm-%v-%v-%v-%v", o.transA, o.transB, o.alpha, o.beta)
+	return fmt.Sprintf("gemm-%v-%v-%v-%v-%v", o.transA, o.transB, o.alpha, o.beta, o.constant)
 }
 
 // Compute Y = alpha * A' * B' + beta * C, where
@@ -333,6 +248,7 @@ func (o *gemm) apply(g *Graph, ns ...*Node) error {
 		o.beta = 0
 	}
 
+	o.constant, o.threads = isConstNode(children[1]), g.threads
 	var err error
 	n.gorgoniaNode, err = gorgonia.ApplyOp(o, a, b, c)
 	return err
