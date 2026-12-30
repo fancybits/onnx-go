@@ -63,7 +63,14 @@ func (c *copyOp) InferShape(inputs ...gorgonia.DimSizer) (tensor.Shape, error) {
 }
 
 func (c *copyOp) Do(inputs ...gorgonia.Value) (gorgonia.Value, error) {
-	return gorgonia.CloneValue(inputs[0])
+	if _, ok := inputs[0].(*tensor.Dense); !ok {
+		return gorgonia.CloneValue(inputs[0])
+	}
+	x, err := denseValue(inputs[0])
+	if err != nil {
+		return nil, fmt.Errorf("copy: %w", err)
+	}
+	return rowMajor(x)
 }
 
 func (c *copyOp) String() string        { return "Copy" }

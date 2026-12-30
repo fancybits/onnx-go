@@ -158,6 +158,11 @@ func (g *Graph) prepare(vmType string) (fresh bool, err error) {
 	if g.m != nil && (g.vmType != vmType || !vmReusable(vmType)) {
 		g.closeVM()
 	}
+	if g.m != nil && g.reuseResults {
+		if err := g.copyInputsFromResults(); err != nil {
+			return false, err
+		}
+	}
 	if g.m == nil {
 		switch vmType {
 		case "tape":
@@ -246,6 +251,43 @@ func (g *Graph) inputChanged() bool {
 	return false
 }
 
+// copyInputsFromResults gives inputs that are in the memory of a result memory of their
+// own, as the next run writes to the former.
+func (g *Graph) copyInputsFromResults() error {
+	it := g.g.Nodes()
+	for it.Next() {
+		n := it.Node().(*Node)
+		in, ok := n.t.(*tensor.Dense)
+		if n.operation != nil || n.constant || n.gorgoniaNode == nil || !ok {
+			continue
+		}
+		for _, r := range g.results {
+			out, ok := r.from.Value().(*tensor.Dense)
+			if !ok || r.from == n.gorgoniaNode || !overlap(in, out) {
+				continue
+			}
+			t, err := denseValue(in)
+			if err == nil && overlap(t, out) {
+				t, err = rowMajor(t)
+			}
+			if err != nil {
+				return err
+			}
+			if err := gorgonia.Let(n.gorgoniaNode, t); err != nil {
+				return err
+			}
+			n.t = t
+			break
+		}
+	}
+	return nil
+}
+
+// overlap reports whether two tensors share memory.
+func overlap(a, b *tensor.Dense) bool {
+	return a.Uintptr() < b.Uintptr()+b.MemSize() && b.Uintptr() < a.Uintptr()+a.MemSize()
+}
+
 // closeVM releases the cached VM, if any. Safe to call when none is held.
 func (g *Graph) closeVM() {
 	if g.m != nil {
@@ -293,7 +335,15 @@ func (g *Graph) Reset() {
 
 // PopulateExprgraph creates the underlynig graph by walking the current graph
 func (g *Graph) PopulateExprgraph() error {
-	g.exprgraph = gorgonia.NewGraph()
+	built := false
+	defer func() {
+		// Neither an error nor a panic may leave a part of a graph behind, which the next
+		// run would execute.
+		if !built {
+			g.Reset()
+		}
+	}()
+	g.exprgraph, g.results = gorgonia.NewGraph(), nil
 	// Anything nothing else consumes counts as a result, for graphs that were
 	// not decoded from a model and so have no marked outputs.
 	var results []*Node
@@ -308,9 +358,6 @@ func (g *Graph) PopulateExprgraph() error {
 	if err == nil {
 		err = g.collectResults(results)
 	}
-	if err != nil {
-		// The next run has to fail too, not execute what there is so far.
-		g.Reset()
-	}
+	built = err == nil
 	return err
 }

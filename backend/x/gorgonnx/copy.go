@@ -1,6 +1,9 @@
 package gorgonnx
 
 import (
+	"fmt"
+	"reflect"
+
 	"gorgonia.org/tensor"
 )
 
@@ -187,8 +190,11 @@ func copyBlocksOf[T any](dst, src []T, at, row, n, count int) {
 }
 
 // elements returns the elements of t, which must be contiguous, as a slice. Data
-// returns that of a scalar as a number instead.
+// returns that of a scalar as a number instead, and panics if there are none.
 func elements(t *tensor.Dense) (interface{}, error) {
+	if t.Shape().TotalSize() == 0 {
+		return reflect.MakeSlice(reflect.SliceOf(t.Dtype().Type), 0, 0).Interface(), nil
+	}
 	if t.IsScalar() {
 		t = t.ShallowClone()
 		if err := t.Reshape(1); err != nil {
@@ -196,4 +202,42 @@ func elements(t *tensor.Dense) (interface{}, error) {
 		}
 	}
 	return t.Data(), nil
+}
+
+// rowMajor returns a copy of t whose elements are in the order of its shape. Unlike
+// Clone it does not hide strings from the garbage collector (see newDense).
+func rowMajor(t *tensor.Dense) (*tensor.Dense, error) {
+	result := newDense(t.Shape(), t.Dtype())
+	src, err := elements(t)
+	if err != nil {
+		return nil, err
+	}
+	dst, err := elements(result)
+	if err != nil {
+		return nil, err
+	}
+	shape, strides := t.Shape(), t.Strides()
+	if len(strides) != len(shape) || shape.TotalSize() == 0 { // a scalar, or nothing to copy
+		shape, strides = tensor.Shape{shape.TotalSize()}, []int{1}
+	}
+	if !copyStrided(dst, src, shape, 0, strides) {
+		return nil, fmt.Errorf("unsupported type %v", t.Dtype())
+	}
+	return result, nil
+}
+
+// isRowMajor reports that the elements of t, which must be contiguous, are in the
+// order of its shape.
+func isRowMajor(t *tensor.Dense) bool {
+	shape, strides, step := t.Shape(), t.Strides(), 1
+	if len(strides) != len(shape) {
+		return true
+	}
+	for i := len(shape) - 1; i >= 0; i-- {
+		if shape[i] != 1 && strides[i] != step {
+			return shape.TotalSize() == 0
+		}
+		step *= shape[i]
+	}
+	return true
 }

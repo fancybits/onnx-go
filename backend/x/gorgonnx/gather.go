@@ -70,7 +70,11 @@ func doGather(prealloc gorgonia.Value, data *tensor.Dense, indices []int64, indi
 	if err != nil {
 		return nil, fmt.Errorf("gather: %w", err)
 	}
-	if !copyRuns(dst, data.Data(), block, from) {
+	src, err := elements(data)
+	if err != nil {
+		return nil, fmt.Errorf("gather: %w", err)
+	}
+	if !copyRuns(dst, src, block, from) {
 		return nil, fmt.Errorf("gather: unsupported type %v", data.Dtype())
 	}
 	return result, nil
