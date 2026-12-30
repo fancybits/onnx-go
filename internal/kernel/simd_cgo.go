@@ -11,7 +11,12 @@ package kernel
 // static void kernel_run_binary(kernel_binary_fn f, BINARY_ARGS) {
 //   f(out, n, a, da, rowa, b, db, rowb, rows, op);
 // }
+// static void kernel_run_rows(kernel_rows_fn f, ROWS_ARGS) {
+//   f(out, n, bias, x, w, off, k, rows, dx, groups, gx, gw);
+// }
 import "C"
+
+import "unsafe"
 
 func simdTile(f C.kernel_fn, m, n int) func(out []float32, row int, bias, w []float32, stride int, x []float32, k, panels int) {
 	return func(out []float32, row int, bias, w []float32, stride int, x []float32, k, panels int) {
@@ -21,6 +26,18 @@ func simdTile(f C.kernel_fn, m, n int) func(out []float32, row int, bias, w []fl
 			b = (*C.float)(&bias[:panels*m][0])
 		}
 		C.kernel_run(f, (*C.float)(&out[0]), C.int64_t(row), b, (*C.float)(&w[0]), C.int64_t(stride), (*C.float)(&x[0]), C.int64_t(k), C.int64_t(panels))
+	}
+}
+
+func simdRows(f C.kernel_rows_fn) func(l lines, out, bias, x, w []float32, off []int64) {
+	return func(l lines, out, bias, x, w []float32, off []int64) {
+		l.check(len(out), len(x), len(w), off)
+		var b *C.float
+		if bias != nil {
+			b = (*C.float)(&bias[:l.groups][0])
+		}
+		C.kernel_run_rows(f, (*C.float)(&out[0]), C.int64_t(l.n), b, (*C.float)(&x[0]), (*C.float)(&w[0]),
+			(*C.int64_t)(unsafe.Pointer(&off[0])), C.int64_t(len(off)), C.int64_t(l.rows), C.int64_t(l.dx), C.int64_t(l.groups), C.int64_t(l.gx), C.int64_t(l.gw))
 	}
 }
 

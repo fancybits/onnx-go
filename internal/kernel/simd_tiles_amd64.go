@@ -9,7 +9,7 @@ import "golang.org/x/sys/cpu"
 
 func init() {
 	sse2 := tile[float32]{
-		name: "sse2-4x8", m: 4, n: 8, run: simdTile(C.kernel_fn(C.kernel_sse2_4x8), 4, 8), row: simdRow, gather: simdGather,
+		name: "sse2-4x8", m: 4, n: 8, run: simdTile(C.kernel_fn(C.kernel_sse2_4x8), 4, 8), row: simdRow, rows: simdRows(C.kernel_rows_fn(C.kernel_rows)), gather: simdGather,
 		erf: simdErf(C.kernel_erf_fn(C.kernel_erf)), gelu: simdErf(C.kernel_erf_fn(C.kernel_gelu)), relu: simdErf(C.kernel_erf_fn(C.kernel_relu)),
 		max: simdMax, binary: simdBinary(C.kernel_binary_fn(C.kernel_binary)),
 	}
@@ -20,7 +20,7 @@ func init() {
 	// The cpu package also checks that the OS saves the wider registers.
 	if avx2 := C.kernel_avx2_6x16(); avx2 != nil && cpu.X86.HasAVX2 && cpu.X86.HasFMA {
 		tiles32 = append(tiles32, tile[float32]{
-			name: "avx2", m: 6, n: 16, run: simdTile(avx2, 6, 16), row: simdRow, gather: simdGather,
+			name: "avx2", m: 6, n: 16, run: simdTile(avx2, 6, 16), row: simdRow, rows: simdRows(C.kernel_avx2_rows()), gather: simdGather,
 			erf: simdErf(C.kernel_avx2_erf()), gelu: simdErf(C.kernel_avx2_gelu()), relu: simdErf(C.kernel_avx2_relu()),
 			max: simdMax, binary: simdBinary(C.kernel_avx2_binary()),
 		})

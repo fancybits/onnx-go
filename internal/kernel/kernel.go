@@ -28,6 +28,12 @@ type tile[T Float] struct {
 	run func(out []T, row int, bias, w []T, stride int, x []T, k, panels int)
 	// row adds to every element of y the sum of a[t]*x[i+t*step] over all t.
 	row func(y, x, a []T, step int)
+	// rows computes l.rows rows of l.n elements for each of l.groups groups, one
+	// after the other in out. With i, r and g the numbers of the element, row and
+	// group, an element is bias[g] + the sum over t of
+	// w[g*l.gw+t] * x[g*l.gx+r*l.dx+off[t]+i].
+	// Without a bias the sums are added to what is in out.
+	rows func(l lines, out, bias, x, w []T, off []int64)
 	// gather copies the n elements of src that start at each point of the grid
 	// to dst, one after the other.
 	gather func(dst, src []T, g grid, n int)
@@ -48,14 +54,30 @@ type tile[T Float] struct {
 // in kh rows dy apart in planes that are plane apart.
 type grid struct{ planes, plane, kh, dy, kw, dx int }
 
+// lines says how many rows to compute, and how far apart their inputs and weights are.
+type lines struct{ n, rows, dx, groups, gx, gw int }
+
+// check panics if the last element of anything that is used does not exist.
+func (l lines) check(out, x, w int, off []int64) {
+	far := 0
+	for _, o := range off {
+		if int(o) > far {
+			far = int(o)
+		}
+	}
+	if out < l.groups*l.rows*l.n || x < (l.groups-1)*l.gx+(l.rows-1)*l.dx+far+l.n || w < (l.groups-1)*l.gw+len(off) {
+		panic("kernel: slice is too short")
+	}
+}
+
 // blockTerms is how many terms are summed before moving on to the next panel.
 // The inputs of a block, at most 16 KiB, stay in the L1 cache for all panels.
 const blockTerms = 256
 
 // tiles32 lists the versions this CPU can run, the fastest last.
-var tiles32 = []tile[float32]{{name: "go", m: 4, n: 4, run: tileGo[float32], row: rowGo[float32], gather: gatherGo[float32], erf: erfGo[float32], gelu: geluGo[float32], relu: reluGo[float32], max: maxGo[float32], binary: binaryGo[float32]}}
+var tiles32 = []tile[float32]{{name: "go", m: 4, n: 4, run: tileGo[float32], row: rowGo[float32], rows: rowsGo[float32], gather: gatherGo[float32], erf: erfGo[float32], gelu: geluGo[float32], relu: reluGo[float32], max: maxGo[float32], binary: binaryGo[float32]}}
 
-var tile64 = tile[float64]{name: "go", m: 4, n: 4, run: tileGo[float64], row: rowGo[float64], gather: gatherGo[float64], erf: erfGo[float64], gelu: geluGo[float64], relu: reluGo[float64], max: maxGo[float64], binary: binaryGo[float64]}
+var tile64 = tile[float64]{name: "go", m: 4, n: 4, run: tileGo[float64], row: rowGo[float64], rows: rowsGo[float64], gather: gatherGo[float64], erf: erfGo[float64], gelu: geluGo[float64], relu: reluGo[float64], max: maxGo[float64], binary: binaryGo[float64]}
 
 func bestTile[T Float]() tile[T] {
 	if t, ok := any(tiles32[len(tiles32)-1]).(tile[T]); ok {
@@ -79,6 +101,24 @@ func rowGo[T Float](y, x, a []T, step int) {
 	for t, s := range a {
 		for i, v := range x[t*step:][:len(y)] {
 			y[i] += s * v
+		}
+	}
+}
+
+func rowsGo[T Float](l lines, out, bias, x, w []T, off []int64) {
+	for g := 0; g < l.groups; g++ {
+		for r := 0; r < l.rows; r++ {
+			y := out[(g*l.rows+r)*l.n:][:l.n]
+			if bias != nil {
+				for i := range y {
+					y[i] = bias[g]
+				}
+			}
+			for t, s := range w[g*l.gw:][:len(off)] {
+				for i, v := range x[g*l.gx+r*l.dx+int(off[t]):][:len(y)] {
+					y[i] += s * v
+				}
+			}
 		}
 	}
 }

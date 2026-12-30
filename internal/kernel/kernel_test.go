@@ -178,6 +178,86 @@ func TestEmpty(t *testing.T) {
 	assert.Equal(t, []float32{0}, out)
 }
 
+// Convolutions with one output channel per group that are large enough to be computed
+// in blocks, by loops of every width.
+func TestSingle(t *testing.T) {
+	r := rand.New(rand.NewSource(1))
+	for i := 0; i < 60; i++ {
+		s := Shape{
+			N: 1 + r.Intn(2), H: 1 + r.Intn(60), W: 1 + r.Intn(200), Group: 1 + r.Intn(12),
+			KH: 1 + r.Intn(5), KW: 1 + r.Intn(5), StrideH: 1 + r.Intn(2), StrideW: 1 + r.Intn(3),
+			DilationH: 1 + r.Intn(2), DilationW: 1 + r.Intn(3), PadH: r.Intn(3), PadW: r.Intn(3),
+		}
+		if i%3 == 0 {
+			s.PadH, s.PadW, s.StrideW = 0, 0, 1 // the inputs are used where they are
+		}
+		if i%5 == 0 {
+			s.H, s.DilationH = s.H+100, 1+r.Intn(30) // the filter reaches further than a block
+		}
+		s.Out, s.C = s.Group, s.Group*(1+r.Intn(3))
+		s.OH, s.OW = (s.H+2*s.PadH-(s.KH-1)*s.DilationH-1+s.StrideH)/s.StrideH, (s.W+2*s.PadW-(s.KW-1)*s.DilationW-1+s.StrideW)/s.StrideW
+		if s.OH < 1 || s.OW < 1 {
+			continue
+		}
+		filter, bias, x := random[float32](r, s.C*s.KH*s.KW), random[float32](r, s.Out), random[float32](r, s.N*s.C*s.H*s.W)
+		want := reference(s, filter, bias, x)
+		for _, tl := range tiles32 {
+			out, again := random[float32](r, len(want)), random[float32](r, len(want))
+			newConv(tl, s, filter, bias).run(1, out, x)
+			assertClose(t, want, out, len(filter)/s.Out)
+			newConv(tl, s, filter, bias).run(3, again, x)
+			require.Equal(t, out, again, "%s, %+v", tl.name, s)
+		}
+	}
+}
+
+// Without inputs only the bias is left.
+func TestNoChannels(t *testing.T) {
+	s := Shape{N: 2, H: 4, W: 3, Out: 1, KH: 3, KW: 3, OH: 4, OW: 3, PadH: 1, PadW: 1, Group: 1, StrideH: 1, StrideW: 1, DilationH: 1, DilationW: 1}
+	for _, tl := range tiles32 {
+		out := random[float32](rand.New(rand.NewSource(1)), 24)
+		newConv(tl, s, nil, []float32{5}).run(3, out, nil)
+		for _, v := range out {
+			require.Equal(t, float32(5), v, tl.name)
+		}
+	}
+}
+
+// A stride can be larger than anything there is memory for.
+func TestLargeStride(t *testing.T) {
+	for _, stride := range []int{math.MaxInt >> 8, math.MaxInt} {
+		s := Shape{N: 1, C: 1, H: 2, W: 3, Out: 1, KH: 2, KW: 3, OH: 1, OW: 1, Group: 1, StrideH: stride, StrideW: stride, DilationH: 1, DilationW: 1}
+		for _, tl := range tiles32 {
+			for pad, want := range []float32{27, 16, 9} {
+				s.PadW = pad
+				out := make([]float32, 1)
+				newConv(tl, s, []float32{1, 2, 3, 4, 5, 6}, nil).run(1, out, []float32{1, 1, 1, 1, 1, 2})
+				require.Equal(t, []float32{want}, out, "%s, padding %d", tl.name, pad)
+			}
+		}
+	}
+}
+
+func TestPick(t *testing.T) {
+	src := []float32{1, 2, 3, 4, 5, 6, 7}
+	for size := 0; size <= len(src); size++ {
+		for n := 0; n < 12; n++ {
+			for start := -12; start < 12; start++ {
+				for _, stride := range []int{1, 2, 3, 4, 5, 9, math.MaxInt / 16} {
+					want, got := make([]float32, n), random[float32](rand.New(rand.NewSource(1)), n)
+					for i := range want {
+						if at := start + i*stride; at >= 0 && at < size {
+							want[i] = src[at]
+						}
+					}
+					pick(got, src[:size], start, stride)
+					require.Equal(t, want, got, "%d elements from %d, every %d of %d", n, start, stride, size)
+				}
+			}
+		}
+	}
+}
+
 func BenchmarkConv(b *testing.B) {
 	for _, s := range []Shape{
 		{N: 1, C: 736, H: 1, W: 50, Out: 224, KH: 1, KW: 5, OH: 1, OW: 50, Group: 1, PadW: 2},
