@@ -1,6 +1,8 @@
 package gorgonnx
 
 import (
+	"fmt"
+	"math/rand"
 	"runtime"
 	"strings"
 	"testing"
@@ -117,6 +119,20 @@ func TestCopiedStrings(t *testing.T) {
 			v, err := (&copyOp{}).Do(words())
 			require.NoError(t, err)
 			return v
+		},
+		"column": func() gorgonia.Value {
+			pairs := make([]string, 2*n)
+			for i := range pairs {
+				pairs[i] = word("a", i/2)
+				if i%2 == 1 {
+					pairs[i] = pairs[i-1]
+				}
+			}
+			view, err := dense([]int{n, 2}, pairs).Slice(nil, tensor.S(1))
+			require.NoError(t, err)
+			column, err := denseValue(view.(*tensor.Dense))
+			require.NoError(t, err)
+			return column
 		},
 		"reshaped constant": func() gorgonia.Value {
 			g := NewGraph()
@@ -257,5 +273,111 @@ func TestLegacyBroadcastAxis(t *testing.T) {
 			}
 			require.Equal(t, tc.want, runRange(t, g, m, tc.shape...).Data())
 		})
+	}
+}
+
+// Callers may refill the memory of an input instead of setting it again, also if an
+// output is in that memory.
+func TestRefilledInput(t *testing.T) {
+	g, m := graphModel(t, []int64{2, 2, 2}, []*ir.TensorProto{floatInit("one", []int64{1}, 1)}, []string{"y", "z"},
+		opNode("Flatten", []string{"x"}, []string{"y"}), opNode("Add", []string{"x", "one"}, []string{"z"}))
+	g.SetReuseResults(true)
+	in := make([]float32, 8)
+	require.NoError(t, m.SetInput(0, dense([]int{2, 2, 2}, in)))
+	for run := 1; run < 6; run++ {
+		for i := range in {
+			in[i] = float32(run)
+		}
+		require.NoError(t, g.Run())
+		out, err := m.GetOutputTensors()
+		require.NoError(t, err)
+		require.Equal(t, in, out[0].Data(), "run %d", run)
+		require.Equal(t, float32(run+1), out[1].Data().([]float32)[0], "run %d", run)
+	}
+	// The other output is in memory that is used again.
+	for run := 0; run < 4; run++ {
+		out, err := m.GetOutputTensors()
+		require.NoError(t, err)
+		next := out[1].(*tensor.Dense).ShallowClone()
+		require.NoError(t, next.Reshape(2, 2, 2))
+		require.NoError(t, m.SetInput(0, next))
+		require.NoError(t, g.Run())
+		out, err = m.GetOutputTensors()
+		require.NoError(t, err)
+		require.Equal(t, float32(run+6), out[0].Data().([]float32)[7])
+		require.Equal(t, float32(run+7), out[1].Data().([]float32)[7])
+	}
+}
+
+func TestReuseWithEmptyTensors(t *testing.T) {
+	g, m := graphModel(t, []int64{2, 4}, []*ir.TensorProto{intInit("from", 1), intInit("to", 1)}, []string{"y", "z"},
+		opNode("Slice", []string{"x", "from", "to"}, []string{"y"}), opNode("Relu", []string{"x"}, []string{"z"}))
+	g.SetReuseResults(true)
+	for i := 0; i < 3; i++ {
+		require.Equal(t, 0, runFloats(t, g, m, []int{2, 4}, make([]float32, 8)...)[0].Shape().TotalSize())
+	}
+	g, m = graphModel(t, []int64{0, 4}, nil, []string{"y"}, opNode("Cast", []string{"x"}, []string{"y"}, intAttr("to", int64(ir.TensorProto_INT64))))
+	g.SetReuseResults(true)
+	require.NoError(t, m.SetInput(0, newDense(tensor.Shape{0, 4}, tensor.Float32)))
+	for i := 0; i < 3; i++ {
+		require.NoError(t, g.Run())
+	}
+}
+
+// Slices and transposes of all sorts, and those of them, have the elements that At
+// finds.
+func TestDenseValueOfViews(t *testing.T) {
+	r := rand.New(rand.NewSource(1))
+	for i := 0; i < 10000; i++ {
+		shape := make([]int, 1+r.Intn(4))
+		for d := range shape {
+			shape[d] = 1 + r.Intn(4)
+		}
+		data := make([]float32, tensor.Shape(shape).TotalSize())
+		for j := range data {
+			data[j] = float32(j)
+		}
+		x := dense(shape, data)
+		what := fmt.Sprint(shape)
+		for step := 0; step < 3 && x.Dims() > 0; step++ {
+			if r.Intn(2) == 0 {
+				perm := r.Perm(x.Dims())
+				what += fmt.Sprint(" transpose ", perm)
+				if err := x.T(perm...); err != nil {
+					_, ok := err.(tensor.NoOpError)
+					require.True(t, ok, "%s: %v", what, err)
+				}
+			}
+			slices := make([]tensor.Slice, x.Dims())
+			for d, n := range x.Shape() {
+				if r.Intn(2) == 0 {
+					from := r.Intn(n)
+					to := from + 1 + r.Intn(n-from)
+					slices[d] = tensor.S(from, to)
+					what += fmt.Sprintf(" slice %d %d:%d", d, from, to)
+				}
+			}
+			view, err := x.Slice(slices...)
+			require.NoError(t, err, what)
+			x = view.(*tensor.Dense)
+		}
+		got, err := denseValue(x)
+		require.NoError(t, err, what)
+		require.True(t, sameDims(x.Shape(), got.Shape()), what)
+		all, err := elements(got)
+		require.NoError(t, err, what)
+		require.Len(t, all, x.Shape().TotalSize(), what)
+		for j, v := range all.([]float32) {
+			want := x.Data()
+			if x.Dims() > 0 {
+				at, rest := make([]int, x.Dims()), j
+				for d := len(at) - 1; d >= 0; d-- {
+					at[d], rest = rest%x.Shape()[d], rest/x.Shape()[d]
+				}
+				want, err = x.At(at...)
+				require.NoError(t, err, what)
+			}
+			require.Equal(t, want, v, "%s: element %d of shape %v, strides %v", what, j, x.Shape(), x.Strides())
+		}
 	}
 }

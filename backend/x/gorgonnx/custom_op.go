@@ -46,12 +46,6 @@ func writeString(h hash.Hash, op fmt.Stringer) {
 func denseValue(v gorgonia.Value) (*tensor.Dense, error) {
 	switch v := v.(type) {
 	case *tensor.Dense:
-		if v.RequiresIterator() {
-			if m, ok := v.Materialize().(*tensor.Dense); ok {
-				return m, nil
-			}
-			return nil, fmt.Errorf("cannot materialize a tensor of shape %v", v.Shape())
-		}
 		if !isRowMajor(v) {
 			return rowMajor(v)
 		}

@@ -14,6 +14,10 @@ import (
 type result struct {
 	node *Node
 	from *gorgonia.Node
+
+	// The value is in the memory of an input, as Reshape gives another view of what it
+	// is given. The VM does not write there.
+	inInput bool
 }
 
 // collectResults arranges for the values of the nodes to be available after a

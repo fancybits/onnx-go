@@ -53,7 +53,8 @@ func (g *Graph) SetThreads(n int) {
 
 // SetReuseResults sets whether a run may write its results to the memory of those of
 // the run before, which saves allocating it. Without it, the default, they stay as
-// they are. It takes effect when the graph is built, so call it before the first Run.
+// they are. A result can be an input of the next run, which copies it first. It takes
+// effect when the graph is built, so call it before the first Run.
 func (g *Graph) SetReuseResults(reuse bool) { g.reuseResults = reuse }
 
 // opsetBefore reports whether the model declares a default operator set older
@@ -211,6 +212,9 @@ func (g *Graph) RunWithVM(vmType string) error {
 	}
 
 	err = g.m.RunAll()
+	if g.reuseResults {
+		g.markResultsInInputs()
+	}
 	if err != nil {
 		return err
 	}
@@ -251,25 +255,46 @@ func (g *Graph) inputChanged() bool {
 	return false
 }
 
-// copyInputsFromResults gives inputs that are in the memory of a result memory of their
-// own, as the next run writes to the former.
-func (g *Graph) copyInputsFromResults() error {
+// eachInput calls f for the inputs of the graph that are tensors.
+func (g *Graph) eachInput(f func(n *Node, t *tensor.Dense) error) error {
 	it := g.g.Nodes()
 	for it.Next() {
 		n := it.Node().(*Node)
-		in, ok := n.t.(*tensor.Dense)
-		if n.operation != nil || n.constant || n.gorgoniaNode == nil || !ok {
-			continue
+		if t, ok := n.t.(*tensor.Dense); ok && n.operation == nil && !n.constant && n.gorgoniaNode != nil {
+			if err := f(n, t); err != nil {
+				return err
+			}
 		}
+	}
+	return nil
+}
+
+// markResultsInInputs finds the results of the last run that are in the memory of an
+// input.
+func (g *Graph) markResultsInInputs() {
+	for i := range g.results {
+		g.results[i].inInput = false
+	}
+	_ = g.eachInput(func(_ *Node, in *tensor.Dense) error {
+		for i, r := range g.results {
+			if out, ok := r.from.Value().(*tensor.Dense); ok && overlap(in, out) {
+				g.results[i].inInput = true
+			}
+		}
+		return nil
+	})
+}
+
+// copyInputsFromResults gives inputs that are in the memory of a result memory of their
+// own, as the next run writes to the former.
+func (g *Graph) copyInputsFromResults() error {
+	return g.eachInput(func(n *Node, in *tensor.Dense) error {
 		for _, r := range g.results {
 			out, ok := r.from.Value().(*tensor.Dense)
-			if !ok || r.from == n.gorgoniaNode || !overlap(in, out) {
+			if !ok || r.inInput || !overlap(in, out) {
 				continue
 			}
-			t, err := denseValue(in)
-			if err == nil && overlap(t, out) {
-				t, err = rowMajor(t)
-			}
+			t, err := rowMajor(in)
 			if err != nil {
 				return err
 			}
@@ -277,15 +302,19 @@ func (g *Graph) copyInputsFromResults() error {
 				return err
 			}
 			n.t = t
-			break
+			return nil
 		}
-	}
-	return nil
+		return nil
+	})
 }
 
 // overlap reports whether two tensors share memory.
 func overlap(a, b *tensor.Dense) bool {
-	return a.Uintptr() < b.Uintptr()+b.MemSize() && b.Uintptr() < a.Uintptr()+a.MemSize()
+	sizeA, sizeB := a.MemSize(), b.MemSize()
+	if sizeA == 0 || sizeB == 0 { // Uintptr panics
+		return false
+	}
+	return a.Uintptr() < b.Uintptr()+sizeB && b.Uintptr() < a.Uintptr()+sizeA
 }
 
 // closeVM releases the cached VM, if any. Safe to call when none is held.

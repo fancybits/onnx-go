@@ -205,37 +205,49 @@ func elements(t *tensor.Dense) (interface{}, error) {
 }
 
 // rowMajor returns a copy of t whose elements are in the order of its shape. Unlike
-// Clone it does not hide strings from the garbage collector (see newDense).
+// Clone and Materialize it does not hide strings from the garbage collector (see
+// newDense).
 func rowMajor(t *tensor.Dense) (*tensor.Dense, error) {
 	result := newDense(t.Shape(), t.Dtype())
-	src, err := elements(t)
-	if err != nil {
-		return nil, err
-	}
 	dst, err := elements(result)
 	if err != nil {
 		return nil, err
 	}
-	shape, strides := t.Shape(), t.Strides()
-	if len(strides) != len(shape) || shape.TotalSize() == 0 { // a scalar, or nothing to copy
-		shape, strides = tensor.Shape{shape.TotalSize()}, []int{1}
+	if t.IsScalar() {
+		reflect.ValueOf(dst).Index(0).Set(reflect.ValueOf(t.Data()))
+		return result, nil
 	}
-	if !copyStrided(dst, src, shape, 0, strides) {
+	src, err := elements(t)
+	if err != nil {
+		return nil, err
+	}
+	if len(t.Strides()) != t.Dims() {
+		return nil, fmt.Errorf("unexpected strides %v of shape %v", t.Strides(), t.Shape())
+	}
+	if !copyStrided(dst, src, t.Shape(), 0, t.Strides()) {
 		return nil, fmt.Errorf("unsupported type %v", t.Dtype())
 	}
 	return result, nil
 }
 
-// isRowMajor reports that the elements of t, which must be contiguous, are in the
-// order of its shape.
+// isRowMajor reports that t consists of its elements in the order of its shape and
+// nothing else. Slices of transposed slices can have more than their shape says.
 func isRowMajor(t *tensor.Dense) bool {
-	shape, strides, step := t.Shape(), t.Strides(), 1
-	if len(strides) != len(shape) {
+	shape, strides := t.Shape(), t.Strides()
+	size := shape.TotalSize()
+	if t.RequiresIterator() || t.MemSize() != uintptr(size)*t.Dtype().Size() {
+		return false
+	}
+	if size == 0 || t.IsScalar() {
 		return true
 	}
+	if len(strides) != len(shape) {
+		return false
+	}
+	step := 1
 	for i := len(shape) - 1; i >= 0; i-- {
 		if shape[i] != 1 && strides[i] != step {
-			return shape.TotalSize() == 0
+			return false
 		}
 		step *= shape[i]
 	}
