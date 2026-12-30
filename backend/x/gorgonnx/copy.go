@@ -221,10 +221,14 @@ func rowMajor(t *tensor.Dense) (*tensor.Dense, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(t.Strides()) != t.Dims() {
-		return nil, fmt.Errorf("unexpected strides %v of shape %v", t.Strides(), t.Shape())
+	strides := t.Strides()
+	if isRowMajor(t) {
+		strides = result.Strides()
 	}
-	if !copyStrided(dst, src, t.Shape(), 0, t.Strides()) {
+	if len(strides) != t.Dims() {
+		return nil, fmt.Errorf("unexpected strides %v of shape %v", strides, t.Shape())
+	}
+	if !copyStrided(dst, src, t.Shape(), 0, strides) {
 		return nil, fmt.Errorf("unsupported type %v", t.Dtype())
 	}
 	return result, nil
@@ -238,7 +242,13 @@ func isRowMajor(t *tensor.Dense) bool {
 	if t.RequiresIterator() || t.MemSize() != uintptr(size)*t.Dtype().Size() {
 		return false
 	}
-	if size == 0 || t.IsScalar() {
+	long := 0
+	for _, n := range shape {
+		if n > 1 {
+			long++
+		}
+	}
+	if size == 0 || long < 2 { // there is only one order, whatever the strides are
 		return true
 	}
 	if len(strides) != len(shape) {

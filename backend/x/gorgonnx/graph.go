@@ -213,7 +213,7 @@ func (g *Graph) RunWithVM(vmType string) error {
 
 	err = g.m.RunAll()
 	if g.reuseResults {
-		g.markResultsInInputs()
+		g.markResultsInInputs(err == nil)
 	}
 	if err != nil {
 		return err
@@ -270,10 +270,11 @@ func (g *Graph) eachInput(f func(n *Node, t *tensor.Dense) error) error {
 }
 
 // markResultsInInputs finds the results of the last run that are in the memory of an
-// input.
-func (g *Graph) markResultsInInputs() {
+// input. If it did not complete, some are still those of a run before, which may have
+// had other inputs, so what was known of them stays.
+func (g *Graph) markResultsInInputs(completed bool) {
 	for i := range g.results {
-		g.results[i].inInput = false
+		g.results[i].inInput = g.results[i].inInput && !completed
 	}
 	_ = g.eachInput(func(_ *Node, in *tensor.Dense) error {
 		for i, r := range g.results {

@@ -1,6 +1,7 @@
 package gorgonnx
 
 import (
+	"errors"
 	"fmt"
 	"math/rand"
 	"runtime"
@@ -381,3 +382,73 @@ func TestDenseValueOfViews(t *testing.T) {
 		}
 	}
 }
+
+// The library gives column-major tensors without a second dimension to order fewer
+// strides than dimensions.
+func TestColumnMajorVectors(t *testing.T) {
+	for _, shape := range [][]int{{3}, {1, 3}, {3, 1}, {1, 3, 1}, {1, 1}, {1, 1, 1, 1}, {1}, {1, 2, 2}, {2, 1, 2}} {
+		data := []float32{1, 2, 3, 4}[:tensor.Shape(shape).TotalSize()]
+		x := tensor.New(tensor.WithShape(shape...), tensor.AsFortran(append([]float32(nil), data...)))
+		for name, f := range map[string]func() (*tensor.Dense, error){
+			"denseValue": func() (*tensor.Dense, error) { return denseValue(x) },
+			"rowMajor":   func() (*tensor.Dense, error) { return rowMajor(x) },
+		} {
+			got, err := f()
+			require.NoError(t, err, "%s %v", name, shape)
+			require.True(t, sameDims(shape, got.Shape()), "%s %v", name, shape)
+			all, err := elements(got)
+			require.NoError(t, err)
+			require.Equal(t, data, all, "%s %v", name, shape)
+		}
+	}
+}
+
+// After a run that failed, an input can still be refilled.
+func TestRefilledInputAfterFailure(t *testing.T) {
+	for _, failFirst := range []bool{false, true} {
+		register("TestFail", func() operator { return &failing{} })
+		defer delete(operators, opKey{onnx.NormalizeOpsetDomain(onnx.DefaultOpsetDomain), "TestFail"})
+		g, m := graphModel(t, []int64{2, 2}, nil, []string{"z", "y"},
+			opNode("TestFail", []string{"x"}, []string{"z"}), opNode("Flatten", []string{"x"}, []string{"y"}))
+		g.SetReuseResults(true)
+		a, b := []float32{1, 1, 1, 1}, []float32{-1, 1, 1, 1}
+		if !failFirst {
+			require.NoError(t, m.SetInput(0, dense([]int{2, 2}, a)))
+			require.NoError(t, g.Run())
+		}
+		require.NoError(t, m.SetInput(0, dense([]int{2, 2}, b)))
+		require.Error(t, g.Run())
+		if failFirst {
+			a, b[0] = b, 1
+		} else {
+			require.NoError(t, m.SetInput(0, dense([]int{2, 2}, a)))
+		}
+		for run := 0; run < 4; run++ {
+			a[3] = float32(run)
+			require.NoError(t, g.Run())
+			out, err := m.GetOutputTensors()
+			require.NoError(t, err)
+			require.Equal(t, a, out[0].Data(), "run %d", run)
+			require.Equal(t, a, out[1].Data(), "run %d", run)
+		}
+	}
+}
+
+// failing copies its input, unless that starts with a negative number.
+type failing struct{ copyOp }
+
+func (*failing) init(onnx.Operation) error { return nil }
+
+func (f *failing) apply(g *Graph, ns ...*Node) (err error) {
+	ns[0].gorgoniaNode, err = gorgonia.ApplyOp(f, getOrderedChildren(g.g, ns[0])[0].gorgoniaNode)
+	return err
+}
+
+func (f *failing) Do(inputs ...gorgonia.Value) (gorgonia.Value, error) {
+	if inputs[0].Data().([]float32)[0] < 0 {
+		return nil, errors.New("negative")
+	}
+	return f.copyOp.Do(inputs...)
+}
+
+func (*failing) String() string { return "Fail" }
