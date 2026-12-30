@@ -26,7 +26,7 @@ func (pureOp) OverwritesInput() int { return -1 }
 // has a UsePreallocDo. The VM then hands it memory to write to.
 type newResult struct{}
 
-func (newResult) ResultIsNew() {}
+func (newResult) OwnsResult() bool { return true }
 
 // hashString hashes an op's String. Gorgonia merges nodes whose ops hash the
 // same and whose inputs are the same, so the string has to contain every
