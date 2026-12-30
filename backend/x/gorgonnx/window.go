@@ -2,6 +2,7 @@ package gorgonnx
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/owulveryck/onnx-go"
 )
@@ -58,6 +59,12 @@ func (w *window) resolve(spatial []int) error {
 	for i := range spatial {
 		if w.kernel[i] < 1 || w.stride[i] < 1 || w.dilation[i] < 1 || w.pads[i] < 0 || w.pads[i+rank] < 0 {
 			return fmt.Errorf("invalid kernel_shape %v, strides %v, dilations %v or pads %v", w.kernel, w.stride, w.dilation, w.pads)
+		}
+		// Kernels check the last element that they read. If computing where it is
+		// overflowed, that would not protect the others.
+		const most = math.MaxInt / 8
+		if w.kernel[i]-1 > most/w.dilation[i] || w.pads[i] > most || w.pads[i+rank] > most {
+			return fmt.Errorf("kernel_shape %v, dilations %v or pads %v are too large", w.kernel, w.dilation, w.pads)
 		}
 	}
 

@@ -1,7 +1,6 @@
 package gorgonnx
 
 import (
-	"github.com/owulveryck/onnx-go"
 	"gorgonia.org/gorgonia"
 )
 
@@ -11,7 +10,7 @@ func init() {
 	register("Greater", newGreater)
 }
 
-type greater struct{}
+type greater struct{ twoOperands }
 
 func newGreater() operator {
 	return &greater{}
@@ -19,8 +18,7 @@ func newGreater() operator {
 
 func (g *greater) apply(gg *Graph, ns ...*Node) error {
 	n := ns[0]
-	children := getOrderedChildren(gg.g, n)
-	err := checkCondition(children, 2)
+	children, err := g.operands(gg, n)
 	if err != nil {
 		return err
 	}
@@ -34,8 +32,4 @@ func (g *greater) apply(gg *Graph, ns ...*Node) error {
 	// retSame=false means the result is a boolean tensor
 	n.gorgoniaNode, err = gorgonia.Gt(a, b, false)
 	return err
-}
-
-func (g *greater) init(o onnx.Operation) error {
-	return nil
 }

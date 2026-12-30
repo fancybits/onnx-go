@@ -283,6 +283,9 @@ func (c *Conv[T]) dense(s *scratch[T], w *weights[T], out, x []T, oy, ox int) {
 // element of the filter. What lies outside of x is 0.
 func (c *Conv[T]) gather(dst, x []T, oy, ox, n int) {
 	planes := c.C / c.Group
+	if planes == 0 {
+		return
+	}
 	y0, x0 := oy*c.StrideH-c.PadH, ox*c.StrideW-c.PadW
 	if c.StrideW == 1 && y0 >= 0 && y0+(c.KH-1)*c.DilationH < c.H && x0 >= 0 && x0+(c.KW-1)*c.DilationW+n <= c.W {
 		c.tile.gather(dst, x[y0*c.W+x0:], grid{planes, c.H * c.W, c.KH, c.DilationH * c.W, c.KW, c.DilationW}, n)

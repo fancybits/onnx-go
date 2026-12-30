@@ -173,9 +173,11 @@ func TestInfinity(t *testing.T) {
 
 func TestEmpty(t *testing.T) {
 	NewMatMul([]float32{1, 2}, 1, 2).Run(4, nil, nil)
-	out := []float32{7}
-	NewMatMul([]float32{}, 0, 1).Run(4, out, nil)
-	assert.Equal(t, []float32{0}, out)
+	for _, tl := range tiles32 {
+		out := []float32{7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7}
+		(&MatMul[float32]{w: pack(tl, nil, 5, 1, 0, 5, nil)}).Run(4, out, nil)
+		assert.Equal(t, make([]float32, 15), out)
+	}
 }
 
 // Convolutions with one output channel per group that are large enough to be computed
@@ -213,12 +215,17 @@ func TestSingle(t *testing.T) {
 
 // Without inputs only the bias is left.
 func TestNoChannels(t *testing.T) {
-	s := Shape{N: 2, H: 4, W: 3, Out: 1, KH: 3, KW: 3, OH: 4, OW: 3, PadH: 1, PadW: 1, Group: 1, StrideH: 1, StrideW: 1, DilationH: 1, DilationW: 1}
-	for _, tl := range tiles32 {
-		out := random[float32](rand.New(rand.NewSource(1)), 24)
-		newConv(tl, s, nil, []float32{5}).run(3, out, nil)
-		for _, v := range out {
-			require.Equal(t, float32(5), v, tl.name)
+	for _, pad := range []int{0, 1} {
+		for _, bias := range [][]float32{{5}, {5, 6, 7, 8, 9}} {
+			s := Shape{N: 2, H: 6, W: 40, Out: len(bias), KH: 3, KW: 3, OH: 4 + 2*pad, OW: 38 + 2*pad, PadH: pad, PadW: pad, Group: 1, StrideH: 1, StrideW: 1, DilationH: 1, DilationW: 1}
+			for _, tl := range tiles32 {
+				size := s.OH * s.OW
+				out := random[float32](rand.New(rand.NewSource(1)), 2*len(bias)*size)
+				newConv(tl, s, nil, bias).run(3, out, nil)
+				for i, v := range out {
+					require.Equal(t, bias[i/size%len(bias)], v, tl.name)
+				}
+			}
 		}
 	}
 }

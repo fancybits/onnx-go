@@ -53,8 +53,14 @@ func (g *Graph) SetThreads(n int) {
 
 // SetReuseResults sets whether a run may write its results to the memory of those of
 // the run before, which saves allocating it. Without it, the default, they stay as
-// they are. It takes effect when the graph is built, so call it before the first Run.
-func (g *Graph) SetReuseResults(reuse bool) { g.reuseResults = reuse }
+// they are. A result can be an input of the next run, which copies it first: set the
+// input again after changing what the result holds. It must not be called during a run.
+func (g *Graph) SetReuseResults(reuse bool) {
+	if reuse != g.reuseResults {
+		g.closeVM() // it is compiled for one or the other
+	}
+	g.reuseResults = reuse
+}
 
 // opsetBefore reports whether the model declares a default operator set older
 // than version. A graph assembled without one follows the current semantics.
@@ -158,6 +164,11 @@ func (g *Graph) prepare(vmType string) (fresh bool, err error) {
 	if g.m != nil && (g.vmType != vmType || !vmReusable(vmType)) {
 		g.closeVM()
 	}
+	if g.m != nil && g.reuseResults {
+		if err := g.copyInputsFromResults(); err != nil {
+			return false, err
+		}
+	}
 	if g.m == nil {
 		switch vmType {
 		case "tape":
@@ -205,9 +216,20 @@ func (g *Graph) RunWithVM(vmType string) error {
 		g.m.Reset()
 	}
 
-	err = g.m.RunAll()
-	if err != nil {
+	completed := false
+	defer func() {
+		// What a run that failed or panicked leaves behind is a mix of its results and
+		// those of the run before. The next one starts afresh.
+		if !completed {
+			g.closeVM()
+		}
+	}()
+	if err := g.m.RunAll(); err != nil {
 		return err
+	}
+	completed = true
+	if g.reuseResults {
+		g.markResultsInInputs()
 	}
 
 	// Now sets the output tensor
@@ -244,6 +266,68 @@ func (g *Graph) inputChanged() bool {
 	}
 
 	return false
+}
+
+// eachInput calls f for the inputs of the graph that are tensors.
+func (g *Graph) eachInput(f func(n *Node, t *tensor.Dense) error) error {
+	it := g.g.Nodes()
+	for it.Next() {
+		n := it.Node().(*Node)
+		if t, ok := n.t.(*tensor.Dense); ok && n.operation == nil && !n.constant && n.gorgoniaNode != nil {
+			if err := f(n, t); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// markResultsInInputs finds the results of the last run that are in the memory of an
+// input.
+func (g *Graph) markResultsInInputs() {
+	for i := range g.results {
+		g.results[i].inInput = false
+	}
+	_ = g.eachInput(func(_ *Node, in *tensor.Dense) error {
+		for i, r := range g.results {
+			if out, ok := r.from.Value().(*tensor.Dense); ok && overlap(in, out) {
+				g.results[i].inInput = true
+			}
+		}
+		return nil
+	})
+}
+
+// copyInputsFromResults gives inputs that are in the memory of a result memory of their
+// own, as the next run writes to the former.
+func (g *Graph) copyInputsFromResults() error {
+	return g.eachInput(func(n *Node, in *tensor.Dense) error {
+		for _, r := range g.results {
+			out, ok := r.from.Value().(*tensor.Dense)
+			if !ok || r.inInput || !overlap(in, out) {
+				continue
+			}
+			t, err := rowMajor(in)
+			if err != nil {
+				return err
+			}
+			if err := gorgonia.Let(n.gorgoniaNode, t); err != nil {
+				return err
+			}
+			n.t = t
+			return nil
+		}
+		return nil
+	})
+}
+
+// overlap reports whether two tensors share memory.
+func overlap(a, b *tensor.Dense) bool {
+	sizeA, sizeB := a.MemSize(), b.MemSize()
+	if sizeA == 0 || sizeB == 0 { // Uintptr panics
+		return false
+	}
+	return a.Uintptr() < b.Uintptr()+sizeB && b.Uintptr() < a.Uintptr()+sizeA
 }
 
 // closeVM releases the cached VM, if any. Safe to call when none is held.
@@ -293,7 +377,15 @@ func (g *Graph) Reset() {
 
 // PopulateExprgraph creates the underlynig graph by walking the current graph
 func (g *Graph) PopulateExprgraph() error {
-	g.exprgraph = gorgonia.NewGraph()
+	built := false
+	defer func() {
+		// Neither an error nor a panic may leave a part of a graph behind, which the next
+		// run would execute.
+		if !built {
+			g.Reset()
+		}
+	}()
+	g.exprgraph, g.results = gorgonia.NewGraph(), nil
 	// Anything nothing else consumes counts as a result, for graphs that were
 	// not decoded from a model and so have no marked outputs.
 	var results []*Node
@@ -308,9 +400,6 @@ func (g *Graph) PopulateExprgraph() error {
 	if err == nil {
 		err = g.collectResults(results)
 	}
-	if err != nil {
-		// The next run has to fail too, not execute what there is so far.
-		g.Reset()
-	}
+	built = err == nil
 	return err
 }

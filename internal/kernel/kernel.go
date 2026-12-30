@@ -178,6 +178,9 @@ func pack[T Float](t tile[T], w []T, outputs, outputStride, k, termStride int, b
 // fill replaces the weights, but not the bias.
 func (p *weights[T]) fill(w []T, outputStride, termStride int) {
 	m, k := p.tile.m, p.k
+	if k == 0 {
+		return
+	}
 	for o := 0; o < p.outputs; o++ {
 		dst := p.data[o/m*k*m+o%m:]
 		for i := 0; i < k; i++ {

@@ -39,9 +39,9 @@ func (n *notOp) Do(inputs ...gorgonia.Value) (gorgonia.Value, error) {
 		return nil, fmt.Errorf("not: expected 1 input, got %d", len(inputs))
 	}
 
-	t, ok := inputs[0].(*tensor.Dense)
-	if !ok {
-		return nil, fmt.Errorf("not: only dense tensors are supported")
+	t, err := denseValue(inputs[0])
+	if err != nil {
+		return nil, fmt.Errorf("not: %w", err)
 	}
 
 	// Note: ONNX spec says Not only supports bool, but real models use float/int
@@ -64,38 +64,21 @@ func (n *notOp) Do(inputs ...gorgonia.Value) (gorgonia.Value, error) {
 	}
 }
 
-// numericData extracts the T-typed backing of a dense tensor, handling
-// both 0-d scalar tensors (Data() returns a bare T) and n-d tensors
-// (Data() returns a []T) - mirroring andBoolData in and.go for numeric
-// types.
-func numericData[T any](t *tensor.Dense) ([]T, bool, error) {
-	switch d := t.Data().(type) {
-	case T:
-		return []T{d}, true, nil
-	case []T:
-		return d, false, nil
-	default:
-		return nil, false, fmt.Errorf("expected %T data, got %T", *new(T), d)
-	}
-}
-
-// notResult extracts T-typed data from t - handling both 0-d scalar tensors
-// (Data() returns a bare T) and n-d tensors (Data() returns a []T), via
-// numericData above - applies isFalsy elementwise, and preserves a
-// 0-d output shape when the input was a scalar (mirroring andOp).
+// notResult applies isFalsy to the elements of t.
 func notResult[T any](t *tensor.Dense, isFalsy func(T) bool) (gorgonia.Value, error) {
-	data, isScalar, err := numericData[T](t)
+	result := newDense(t.Shape(), tensor.Bool)
+	from, err := elements(t)
 	if err != nil {
-		return nil, fmt.Errorf("not: %v", err)
+		return nil, fmt.Errorf("not: %w", err)
 	}
-	result := make([]bool, len(data))
-	for i, v := range data {
-		result[i] = isFalsy(v)
+	to, err := elements(result)
+	if err != nil {
+		return nil, fmt.Errorf("not: %w", err)
 	}
-	if isScalar {
-		return tensor.New(tensor.FromScalar(result[0])), nil
+	for i, v := range from.([]T) {
+		to.([]bool)[i] = isFalsy(v)
 	}
-	return tensor.New(tensor.WithShape(t.Shape().Clone()...), tensor.WithBacking(result)), nil
+	return result, nil
 }
 
 func (n *notOp) ReturnsPtr() bool     { return false }

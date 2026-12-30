@@ -7,7 +7,6 @@ import (
 	"hash/fnv"
 
 	"github.com/chewxy/hm"
-	"github.com/owulveryck/onnx-go"
 	"gorgonia.org/gorgonia"
 	"gorgonia.org/tensor"
 )
@@ -38,50 +37,34 @@ func (a *andOp) Do(inputs ...gorgonia.Value) (gorgonia.Value, error) {
 	if len(inputs) != 2 {
 		return nil, fmt.Errorf("and: expected 2 inputs, got %d", len(inputs))
 	}
-	x, ok := inputs[0].(*tensor.Dense)
-	if !ok {
-		return nil, fmt.Errorf("and: only dense tensors are supported")
+	x, err := denseValue(inputs[0])
+	if err != nil {
+		return nil, fmt.Errorf("and: %w", err)
 	}
-	y, ok := inputs[1].(*tensor.Dense)
-	if !ok {
-		return nil, fmt.Errorf("and: only dense tensors are supported")
+	y, err := denseValue(inputs[1])
+	if err != nil {
+		return nil, fmt.Errorf("and: %w", err)
 	}
 	if x.Dtype() != tensor.Bool || y.Dtype() != tensor.Bool {
 		return nil, fmt.Errorf("and: expected bool tensors, got %v and %v", x.Dtype(), y.Dtype())
 	}
-	if !x.Shape().Eq(y.Shape()) {
+	if !sameDims(x.Shape(), y.Shape()) {
 		return nil, fmt.Errorf("and: shape mismatch %v vs %v", x.Shape(), y.Shape())
 	}
 
-	xd, xIsScalar := andBoolData(x)
-	yd, yIsScalar := andBoolData(y)
-	if len(xd) != len(yd) {
-		return nil, fmt.Errorf("and: data length mismatch %d vs %d", len(xd), len(yd))
+	result := newDense(x.Shape(), tensor.Bool)
+	var data [3][]bool
+	for i, t := range []*tensor.Dense{result, x, y} {
+		e, err := elements(t)
+		if err != nil {
+			return nil, fmt.Errorf("and: %w", err)
+		}
+		data[i] = e.([]bool)
 	}
-
-	result := make([]bool, len(xd))
-	for i := range xd {
-		result[i] = xd[i] && yd[i]
+	for i := range data[0] {
+		data[0][i] = data[1][i] && data[2][i]
 	}
-
-	if xIsScalar && yIsScalar {
-		return tensor.New(tensor.FromScalar(result[0])), nil
-	}
-	return tensor.New(tensor.WithShape(x.Shape().Clone()...), tensor.WithBacking(result)), nil
-}
-
-// andBoolData extracts the bool backing slice of a dense tensor, handling
-// both 0-d scalar tensors (whose Data() returns a bare bool) and n-d
-// tensors (whose Data() returns a []bool).
-func andBoolData(t *tensor.Dense) ([]bool, bool) {
-	switch d := t.Data().(type) {
-	case bool:
-		return []bool{d}, true
-	case []bool:
-		return d, false
-	default:
-		return nil, false
-	}
+	return result, nil
 }
 
 func (a *andOp) ReturnsPtr() bool     { return false }
@@ -100,7 +83,7 @@ func (a *andOp) Hashcode() uint32 {
 
 func (a *andOp) String() string { return "And" }
 
-type and struct{}
+type and struct{ twoOperands }
 
 func newAnd() operator {
 	return &and{}
@@ -108,8 +91,7 @@ func newAnd() operator {
 
 func (a *and) apply(g *Graph, ns ...*Node) error {
 	n := ns[0]
-	children := getOrderedChildren(g.g, n)
-	err := checkCondition(children, 2)
+	children, err := a.operands(g, n)
 	if err != nil {
 		return err
 	}
@@ -121,8 +103,4 @@ func (a *and) apply(g *Graph, ns ...*Node) error {
 
 	n.gorgoniaNode, err = gorgonia.ApplyOp(&andOp{}, x, y)
 	return err
-}
-
-func (a *and) init(o onnx.Operation) error {
-	return nil
 }

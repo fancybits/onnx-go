@@ -46,11 +46,8 @@ func writeString(h hash.Hash, op fmt.Stringer) {
 func denseValue(v gorgonia.Value) (*tensor.Dense, error) {
 	switch v := v.(type) {
 	case *tensor.Dense:
-		if v.RequiresIterator() {
-			if m, ok := v.Materialize().(*tensor.Dense); ok {
-				return m, nil
-			}
-			return nil, fmt.Errorf("cannot materialize a tensor of shape %v", v.Shape())
+		if !isRowMajor(v) {
+			return rowMajor(v)
 		}
 		return v, nil
 	case gorgonia.Scalar:
@@ -90,7 +87,14 @@ func (n *Node) setConstant(g *Graph, t tensor.Tensor, name string) {
 // while the graph is being built.
 func reshapeNodeTo(g *Graph, n, child *Node, shape tensor.Shape) error {
 	if t, ok := constTensorFromNode(child).(*tensor.Dense); ok {
-		reshaped := t.Clone().(*tensor.Dense)
+		dense, err := denseValue(t)
+		if err != nil {
+			return err
+		}
+		reshaped, err := rowMajor(dense)
+		if err != nil {
+			return err
+		}
 		if err := reshaped.Reshape(shape...); err != nil {
 			return err
 		}

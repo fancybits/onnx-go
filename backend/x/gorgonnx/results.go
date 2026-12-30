@@ -14,6 +14,10 @@ import (
 type result struct {
 	node *Node
 	from *gorgonia.Node
+
+	// The value is in the memory of an input, as Reshape gives another view of what it
+	// is given. The VM does not write there.
+	inInput bool
 }
 
 // collectResults arranges for the values of the nodes to be available after a
@@ -63,7 +67,14 @@ func (c *copyOp) InferShape(inputs ...gorgonia.DimSizer) (tensor.Shape, error) {
 }
 
 func (c *copyOp) Do(inputs ...gorgonia.Value) (gorgonia.Value, error) {
-	return gorgonia.CloneValue(inputs[0])
+	if _, ok := inputs[0].(*tensor.Dense); !ok {
+		return gorgonia.CloneValue(inputs[0])
+	}
+	x, err := denseValue(inputs[0])
+	if err != nil {
+		return nil, fmt.Errorf("copy: %w", err)
+	}
+	return rowMajor(x)
 }
 
 func (c *copyOp) String() string        { return "Copy" }

@@ -1,6 +1,9 @@
 package gorgonnx
 
 import (
+	"fmt"
+	"reflect"
+
 	"gorgonia.org/tensor"
 )
 
@@ -187,8 +190,11 @@ func copyBlocksOf[T any](dst, src []T, at, row, n, count int) {
 }
 
 // elements returns the elements of t, which must be contiguous, as a slice. Data
-// returns that of a scalar as a number instead.
+// returns that of a scalar as a number instead, and panics if there are none.
 func elements(t *tensor.Dense) (interface{}, error) {
+	if t.Shape().TotalSize() == 0 {
+		return reflect.MakeSlice(reflect.SliceOf(t.Dtype().Type), 0, 0).Interface(), nil
+	}
 	if t.IsScalar() {
 		t = t.ShallowClone()
 		if err := t.Reshape(1); err != nil {
@@ -196,4 +202,64 @@ func elements(t *tensor.Dense) (interface{}, error) {
 		}
 	}
 	return t.Data(), nil
+}
+
+// rowMajor returns a copy of t whose elements are in the order of its shape. Unlike
+// Clone and Materialize it does not hide strings from the garbage collector (see
+// newDense).
+func rowMajor(t *tensor.Dense) (*tensor.Dense, error) {
+	result := newDense(t.Shape(), t.Dtype())
+	dst, err := elements(result)
+	if err != nil {
+		return nil, err
+	}
+	if t.IsScalar() {
+		reflect.ValueOf(dst).Index(0).Set(reflect.ValueOf(t.Data()))
+		return result, nil
+	}
+	src, err := elements(t)
+	if err != nil {
+		return nil, err
+	}
+	strides := t.Strides()
+	if isRowMajor(t) {
+		strides = result.Strides()
+	}
+	if len(strides) != t.Dims() {
+		return nil, fmt.Errorf("unexpected strides %v of shape %v", strides, t.Shape())
+	}
+	if !copyStrided(dst, src, t.Shape(), 0, strides) {
+		return nil, fmt.Errorf("unsupported type %v", t.Dtype())
+	}
+	return result, nil
+}
+
+// isRowMajor reports that t consists of its elements in the order of its shape and
+// nothing else. Slices of transposed slices can have more than their shape says.
+func isRowMajor(t *tensor.Dense) bool {
+	shape, strides := t.Shape(), t.Strides()
+	size := shape.TotalSize()
+	if t.RequiresIterator() || t.MemSize() != uintptr(size)*t.Dtype().Size() {
+		return false
+	}
+	long := 0
+	for _, n := range shape {
+		if n > 1 {
+			long++
+		}
+	}
+	if size == 0 || long < 2 { // there is only one order, whatever the strides are
+		return true
+	}
+	if len(strides) != len(shape) {
+		return false
+	}
+	step := 1
+	for i := len(shape) - 1; i >= 0; i-- {
+		if shape[i] != 1 && strides[i] != step {
+			return false
+		}
+		step *= shape[i]
+	}
+	return true
 }

@@ -1,7 +1,6 @@
 package gorgonnx
 
 import (
-	"github.com/owulveryck/onnx-go"
 	"gorgonia.org/gorgonia"
 )
 
@@ -11,7 +10,7 @@ func init() {
 	register("Less", newLess)
 }
 
-type less struct{}
+type less struct{ twoOperands }
 
 func newLess() operator {
 	return &less{}
@@ -19,8 +18,7 @@ func newLess() operator {
 
 func (l *less) apply(g *Graph, ns ...*Node) error {
 	n := ns[0]
-	children := getOrderedChildren(g.g, n)
-	err := checkCondition(children, 2)
+	children, err := l.operands(g, n)
 	if err != nil {
 		return err
 	}
@@ -34,8 +32,4 @@ func (l *less) apply(g *Graph, ns ...*Node) error {
 	// retSame=false means the result is a boolean tensor
 	n.gorgoniaNode, err = gorgonia.Lt(a, b, false)
 	return err
-}
-
-func (l *less) init(o onnx.Operation) error {
-	return nil
 }

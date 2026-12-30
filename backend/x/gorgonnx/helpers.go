@@ -139,6 +139,9 @@ func singleElement(t tensor.Tensor) interface{} {
 // tensorToInt64Slice extracts int64 values from a tensor in flat order.
 // Handles scalar (0D), 1D, and multi-dimensional tensors.
 func tensorToInt64Slice(t tensor.Tensor) []int64 {
+	if t.Shape().TotalSize() == 0 {
+		return []int64{} // Data panics
+	}
 	data := t.Data()
 
 	switch d := data.(type) {

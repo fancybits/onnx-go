@@ -1,6 +1,8 @@
 package gorgonnx
 
 import (
+	"fmt"
+
 	"github.com/owulveryck/onnx-go"
 	"gorgonia.org/gorgonia"
 	"gorgonia.org/tensor"
@@ -52,6 +54,10 @@ func (n *Node) SetTensor(t tensor.Tensor) error {
 		return nil
 	}
 
+	// Let takes a vector and a matrix with one row or column for the same.
+	if want := n.gorgoniaNode.Shape(); !sameDims(want, t.Shape()) {
+		return fmt.Errorf("expected a tensor of shape %v, got %v", want, t.Shape())
+	}
 	if err := gorgonia.Let(n.gorgoniaNode, t); err != nil {
 		return err // and keep the tensor it had
 	}

@@ -83,6 +83,9 @@ func (r *reverseSequenceOp) UsePreallocDo(prealloc gorgonia.Value, inputs ...gor
 		from = append(from, i+move)
 	}
 	result := reuse(prealloc, shape, input.Dtype())
+	if shape.TotalSize() == 0 {
+		return result, nil
+	}
 	if !copyRuns(result.Data(), input.Data(), block, from) {
 		return nil, fmt.Errorf("reverseSequence: unsupported type %v", input.Dtype())
 	}
