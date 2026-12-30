@@ -251,3 +251,34 @@ func (m *MatMul[T]) rows(s *scratch[T], out, a []T) {
 		}
 	}
 }
+
+// rowTerms is how many rows of a matrix MulRows goes through before moving on to
+// the next columns.
+const rowTerms = 64
+
+// MulRows sets out, which is (m, n), to the product of a (m, k) and w (k, n), with
+// up to the given number of threads. Unlike a MatMul it doesn't prepare w, which
+// takes longer than the product if there are few rows in a.
+func MulRows[T Float](threads int, out, a, w []T, k, n int) {
+	if len(out) == 0 {
+		return
+	}
+	t := bestTile[T]()
+	parallel(limit(threads, len(out)*k, minTerms), n, func(_, from, to int) {
+		for i := 0; i*n < len(out); i++ {
+			y := out[i*n+from : i*n+to]
+			for j := range y {
+				y[j] = 0
+			}
+		}
+		for at := 0; at < k; at += rowTerms {
+			end := at + rowTerms
+			if end > k {
+				end = k
+			}
+			for i := 0; i*n < len(out); i++ {
+				t.row(out[i*n+from:i*n+to], w[at*n+from:(end-1)*n+to], a[i*k+at:i*k+end], n)
+			}
+		}
+	})
+}

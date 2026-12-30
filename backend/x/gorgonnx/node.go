@@ -18,6 +18,9 @@ type Node struct {
 	// tensor too — possibly one already bound by SetInput before the graph is
 	// built — so the presence of t alone says nothing about provenance.
 	constant bool
+	// replaced reports that t is a constant that the built graph has another
+	// value of, which operators may have prepared for their computations.
+	replaced bool
 	// output reports that the model returns this node's value.
 	output bool
 	// gorgoniaNode stores a pointer to the node of the exprgraph
@@ -31,8 +34,8 @@ func (n *Node) ID() int64 {
 
 // SetTensor assign the tensor N to the underlying node
 func (n *Node) SetTensor(t tensor.Tensor) error {
-	n.t = t
 	if n.gorgoniaNode == nil {
+		n.t = t
 		return nil
 	}
 
@@ -45,16 +48,21 @@ func (n *Node) SetTensor(t tensor.Tensor) error {
 	// otherwise a transposed or wrongly-laid-out input is accepted silently
 	// and fails later inside some operator, or not at all.
 	if batchOnlyReshape(n.gorgoniaNode.Shape(), t.Shape()) {
+		n.t = t
 		return nil
 	}
 
-	return gorgonia.Let(n.gorgoniaNode, t)
+	if err := gorgonia.Let(n.gorgoniaNode, t); err != nil {
+		return err // and keep the tensor it had
+	}
+	n.t, n.replaced = t, n.constant
+	return nil
 }
 
-// shapeChanged reports that this node carries a tensor the built graph cannot
+// outdated reports that this node carries a tensor the built graph cannot
 // accept.
-func (n *Node) shapeChanged() bool {
-	return n.gorgoniaNode != nil && n.t != nil && batchOnlyReshape(n.gorgoniaNode.Shape(), n.t.Shape())
+func (n *Node) outdated() bool {
+	return n.gorgoniaNode != nil && n.t != nil && (n.replaced || batchOnlyReshape(n.gorgoniaNode.Shape(), n.t.Shape()))
 }
 
 // batchOnlyReshape reports whether want and got differ only in their leading
