@@ -55,8 +55,6 @@ func (g *Graph) SetThreads(n int) {
 // the run before, which saves allocating it. Without it, the default, they stay as
 // they are. A result can be an input of the next run, which copies it first: set the
 // input again after changing what the result holds. It must not be called during a run.
-//
-// It saves nothing at the moment, as Gorgonia does not support it yet.
 func (g *Graph) SetReuseResults(reuse bool) {
 	if reuse != g.reuseResults {
 		g.closeVM() // it is compiled for one or the other
@@ -178,9 +176,11 @@ func (g *Graph) prepare(vmType string) (fresh bool, err error) {
 			for i, r := range g.results {
 				keep[i] = r.from
 			}
-			// TODO: reuse the memory of results too once Gorgonia can,
-			// https://github.com/gorgonia/gorgonia/pull/613.
-			g.m = gorgonia.NewTapeMachine(g.exprgraph, gorgonia.WithMemoryReuse(keep...))
+			opts := []gorgonia.VMOpt{gorgonia.WithMemoryReuse(keep...)}
+			if g.reuseResults {
+				opts = append(opts, gorgonia.WithResultReuse())
+			}
+			g.m = gorgonia.NewTapeMachine(g.exprgraph, opts...)
 		case "lisp":
 			g.m = gorgonia.NewLispMachine(g.exprgraph, gorgonia.ExecuteFwdOnly())
 		}
