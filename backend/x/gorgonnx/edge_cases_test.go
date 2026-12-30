@@ -198,3 +198,64 @@ func TestInputOfAnotherRank(t *testing.T) {
 	require.Error(t, m.SetInput(0, dense([]int{1, 3}, []float32{1, 1, 1})))
 	require.Equal(t, []float32{2, 3, 4}, runFloats(t, g, m, []int{3}, 1, 1, 1)[0].Data())
 }
+
+// Shapes that cannot be broadcast are an error, even with as many elements.
+func TestMismatchedShapes(t *testing.T) {
+	for _, op := range []string{"Min", "Max", "Add", "Sub", "Mul", "Div", "Less", "Greater"} {
+		g, m := graphModel(t, []int64{2, 3}, []*ir.TensorProto{floatInit("w", []int64{3, 2}, 1, 2, 3, 4, 5, 6)}, []string{"y"}, opNode(op, []string{"x", "w"}, []string{"y"}))
+		require.NoError(t, m.SetInput(0, dense([]int{2, 3}, make([]float32, 6))))
+		require.Error(t, g.Run(), op)
+	}
+	a, b := dense([]int{2, 3}, make([]bool, 6)), dense([]int{3, 2}, make([]bool, 6))
+	_, err := (&andOp{}).Do(a, b)
+	require.Error(t, err)
+	_, err = (&minMaxOp{}).Do(dense([]int{2, 3}, make([]int64, 6)), dense([]int{3, 2}, make([]int64, 6)))
+	require.Error(t, err)
+}
+
+// Before opset 7, the attribute axis said which dimensions the second operand has.
+func TestLegacyBroadcastAxis(t *testing.T) {
+	bools := func(v ...bool) []bool { return v }
+	for _, tc := range []struct {
+		name  string
+		opset int64
+		op    string
+		shape []int
+		w     []int64
+		attrs []*ir.AttributeProto
+		want  interface{} // with x = 0, 1, 2, ... and w = 1, 2, 3, ...; nil for an error
+	}{
+		{"in the middle", 6, "Add", []int{1, 2, 2}, []int64{2}, []*ir.AttributeProto{intAttr("broadcast", 1), intAttr("axis", 1)}, []float32{1, 2, 4, 5}},
+		{"sub", 6, "Sub", []int{1, 2, 2}, []int64{2}, []*ir.AttributeProto{intAttr("broadcast", 1), intAttr("axis", 1)}, []float32{-1, 0, 0, 1}},
+		{"mul", 6, "Mul", []int{1, 2, 2}, []int64{2}, []*ir.AttributeProto{intAttr("broadcast", 1), intAttr("axis", 1)}, []float32{0, 1, 4, 6}},
+		{"div", 6, "Div", []int{1, 2, 2}, []int64{2}, []*ir.AttributeProto{intAttr("broadcast", 1), intAttr("axis", 1)}, []float32{0, 1, 1, 1.5}},
+		{"less", 6, "Less", []int{1, 2, 2}, []int64{2}, []*ir.AttributeProto{intAttr("broadcast", 1), intAttr("axis", 1)}, bools(true, false, false, false)},
+		{"greater", 6, "Greater", []int{1, 2, 2}, []int64{2}, []*ir.AttributeProto{intAttr("broadcast", 1), intAttr("axis", 1)}, bools(false, false, false, true)},
+		{"only there", 6, "Add", []int{1, 2, 3}, []int64{2}, []*ir.AttributeProto{intAttr("broadcast", 1), intAttr("axis", 1)}, []float32{1, 2, 3, 5, 6, 7}},
+		{"first", 6, "Add", []int{2, 2}, []int64{2}, []*ir.AttributeProto{intAttr("broadcast", 1), intAttr("axis", 0)}, []float32{1, 2, 4, 5}},
+		{"last", 6, "Add", []int{2, 2}, []int64{2}, []*ir.AttributeProto{intAttr("broadcast", 1), intAttr("axis", 1)}, []float32{1, 3, 3, 5}},
+		{"without axis", 6, "Add", []int{2, 2}, []int64{2}, []*ir.AttributeProto{intAttr("broadcast", 1)}, []float32{1, 3, 3, 5}},
+		{"default axis", 6, "Add", []int{2, 2}, []int64{2}, []*ir.AttributeProto{intAttr("broadcast", 1), intAttr("axis", -1)}, []float32{1, 3, 3, 5}},
+		{"past the end", 6, "Add", []int{2, 2}, []int64{2}, []*ir.AttributeProto{intAttr("broadcast", 1), intAttr("axis", 2)}, nil},
+		{"does not fit there", 6, "Add", []int{2, 3}, []int64{3}, []*ir.AttributeProto{intAttr("broadcast", 1), intAttr("axis", 0)}, nil},
+		{"newer opset", 7, "Add", []int{2, 2}, []int64{2}, []*ir.AttributeProto{intAttr("broadcast", 1), intAttr("axis", 0)}, []float32{1, 3, 3, 5}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := make([]float32, tc.w[0])
+			for i := range w {
+				w[i] = float32(i + 1)
+			}
+			dims := make([]int64, len(tc.shape))
+			for i, d := range tc.shape {
+				dims[i] = int64(d)
+			}
+			g, m := singleOpModel(t, tc.opset, tc.op, dims, []*ir.TensorProto{floatInit("w", tc.w, w...)}, tc.attrs...)
+			if tc.want == nil {
+				require.NoError(t, m.SetInput(0, dense(tc.shape, make([]float32, tensor.Shape(tc.shape).TotalSize()))))
+				require.Error(t, g.Run())
+				return
+			}
+			require.Equal(t, tc.want, runRange(t, g, m, tc.shape...).Data())
+		})
+	}
+}

@@ -10,7 +10,7 @@ import (
 	"gorgonia.org/tensor"
 )
 
-type hadamardProd struct{}
+type hadamardProd struct{ twoOperands }
 
 func init() {
 	register("Mul", newhadamardProd)
@@ -24,8 +24,7 @@ func (a *hadamardProd) apply(g *Graph, n ...*Node) error {
 	if len(n) != 1 {
 		return errors.New("wrong number of input nodes")
 	}
-	children := getOrderedChildren(g.g, n[0])
-	err := checkCondition(children, 2)
+	children, err := a.operands(g, n[0])
 	if err != nil {
 		return err
 	}
@@ -51,11 +50,7 @@ func (a *hadamardProd) apply(g *Graph, n ...*Node) error {
 	return err
 }
 
-func (a *hadamardProd) init(o onnx.Operation) error {
-	return nil
-}
-
-type hadamardDiv struct{}
+type hadamardDiv struct{ twoOperands }
 
 func init() {
 	register("Div", newhadamardDiv)
@@ -69,8 +64,7 @@ func (a *hadamardDiv) apply(g *Graph, n ...*Node) error {
 	if len(n) != 1 {
 		return errors.New("wrong number of input nodes")
 	}
-	children := getOrderedChildren(g.g, n[0])
-	err := checkCondition(children, 2)
+	children, err := a.operands(g, n[0])
 	if err != nil {
 		return err
 	}
@@ -96,11 +90,7 @@ func (a *hadamardDiv) apply(g *Graph, n ...*Node) error {
 	return err
 }
 
-func (a *hadamardDiv) init(o onnx.Operation) error {
-	return nil
-}
-
-type sub struct{}
+type sub struct{ twoOperands }
 
 func init() {
 	register("Sub", newsub)
@@ -114,8 +104,7 @@ func (a *sub) apply(g *Graph, n ...*Node) error {
 	if len(n) != 1 {
 		return errors.New("wrong number of input nodes")
 	}
-	children := getOrderedChildren(g.g, n[0])
-	err := checkCondition(children, 2)
+	children, err := a.operands(g, n[0])
 	if err != nil {
 		return err
 	}
@@ -141,11 +130,7 @@ func (a *sub) apply(g *Graph, n ...*Node) error {
 	return err
 }
 
-func (a *sub) init(o onnx.Operation) error {
-	return nil
-}
-
-type add struct{}
+type add struct{ twoOperands }
 
 func init() {
 	register("Add", newadd)
@@ -159,8 +144,7 @@ func (a *add) apply(g *Graph, n ...*Node) error {
 	if len(n) != 1 {
 		return errors.New("wrong number of input nodes")
 	}
-	children := getOrderedChildren(g.g, n[0])
-	err := checkCondition(children, 2)
+	children, err := a.operands(g, n[0])
 	if err != nil {
 		return err
 	}
@@ -184,10 +168,6 @@ func (a *add) apply(g *Graph, n ...*Node) error {
 	n[0].gorgoniaNode, err = gorgonia.Add(x, y)
 
 	return err
-}
-
-func (a *add) init(o onnx.Operation) error {
-	return nil
 }
 
 type abs struct{}

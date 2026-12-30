@@ -7,7 +7,6 @@ import (
 	"hash/fnv"
 
 	"github.com/chewxy/hm"
-	"github.com/owulveryck/onnx-go"
 	"gorgonia.org/gorgonia"
 	"gorgonia.org/tensor"
 )
@@ -49,7 +48,7 @@ func (a *andOp) Do(inputs ...gorgonia.Value) (gorgonia.Value, error) {
 	if x.Dtype() != tensor.Bool || y.Dtype() != tensor.Bool {
 		return nil, fmt.Errorf("and: expected bool tensors, got %v and %v", x.Dtype(), y.Dtype())
 	}
-	if !x.Shape().Eq(y.Shape()) {
+	if !sameDims(x.Shape(), y.Shape()) {
 		return nil, fmt.Errorf("and: shape mismatch %v vs %v", x.Shape(), y.Shape())
 	}
 
@@ -84,7 +83,7 @@ func (a *andOp) Hashcode() uint32 {
 
 func (a *andOp) String() string { return "And" }
 
-type and struct{}
+type and struct{ twoOperands }
 
 func newAnd() operator {
 	return &and{}
@@ -92,8 +91,7 @@ func newAnd() operator {
 
 func (a *and) apply(g *Graph, ns ...*Node) error {
 	n := ns[0]
-	children := getOrderedChildren(g.g, n)
-	err := checkCondition(children, 2)
+	children, err := a.operands(g, n)
 	if err != nil {
 		return err
 	}
@@ -105,8 +103,4 @@ func (a *and) apply(g *Graph, ns ...*Node) error {
 
 	n.gorgoniaNode, err = gorgonia.ApplyOp(&andOp{}, x, y)
 	return err
-}
-
-func (a *and) init(o onnx.Operation) error {
-	return nil
 }

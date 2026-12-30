@@ -70,7 +70,12 @@ func (m *minMaxOp) InferShape(inputs ...gorgonia.DimSizer) (tensor.Shape, error)
 	if inputs[0] == nil {
 		return nil, fmt.Errorf("%v: infershape failed, nil shape", m)
 	}
-	return inputs[0].(tensor.Shape).Clone(), nil
+	x, okX := inputs[0].(tensor.Shape)
+	y, okY := inputs[1].(tensor.Shape)
+	if !okX || !okY || !sameDims(x, y) {
+		return nil, fmt.Errorf("%v: shapes %v and %v differ", m, inputs[0], inputs[1])
+	}
+	return x.Clone(), nil
 }
 
 func (m *minMaxOp) Do(inputs ...gorgonia.Value) (gorgonia.Value, error) {
@@ -87,7 +92,7 @@ func (m *minMaxOp) UsePreallocDo(prealloc gorgonia.Value, inputs ...gorgonia.Val
 	if err != nil {
 		return nil, fmt.Errorf("%v: %w", m, err)
 	}
-	if x.Dtype() != y.Dtype() || x.Shape().TotalSize() != y.Shape().TotalSize() {
+	if x.Dtype() != y.Dtype() || !sameDims(x.Shape(), y.Shape()) {
 		return nil, fmt.Errorf("%v: cannot compare %v%v with %v%v", m, x.Dtype(), x.Shape(), y.Dtype(), y.Shape())
 	}
 	out := reuse(prealloc, x.Shape(), x.Dtype())
