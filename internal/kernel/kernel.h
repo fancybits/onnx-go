@@ -56,6 +56,21 @@ void kernel_max(float *out, const float *x, int64_t n, int64_t rows);
 void kernel_gather(float *dst, const float *src, int64_t planes, int64_t plane,
                    int64_t kh, int64_t dy, int64_t kw, int64_t dx, int64_t n);
 
+// For each of the groups, with g its number, and each r of its rows:
+//   out[(g*rows + r)*n + i] = bias[g] + sum over t of w[g*gw + t] * x[g*gx + r*dx + off[t] + i]
+// for n elements and k terms. Without a bias the sums are added to what out holds.
+#define ROWS_ARGS                                                              \
+  float *out, int64_t n, const float *bias, const float *x, const float *w,    \
+      const int64_t *off, int64_t k, int64_t rows, int64_t dx, int64_t groups, \
+      int64_t gx, int64_t gw
+
+typedef void (*kernel_rows_fn)(ROWS_ARGS);
+
+void kernel_rows(ROWS_ARGS);
+#if defined(__x86_64__)
+kernel_rows_fn kernel_avx2_rows(void); // NULL like kernel_avx2_6x16
+#endif
+
 // y[i] += sum over t of a[t] * x[i + t*step], for n elements and k terms
 void kernel_row(float *y, const float *x, const float *a, int64_t step,
                 int64_t n, int64_t k);

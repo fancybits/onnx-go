@@ -60,6 +60,50 @@
   for (; i < n; i++)                                                           \
     for (int64_t t = 0; t < k; t++) y[i] = LANE_MADD(y[i], x[i + t * step], a[t]);
 
+// ROWS computes kernel_rows, up to 8 vectors at a time. If the last elements don't fill
+// one, they are computed together with some from before them, from what out held at
+// the start.
+#define FEW(F) F(0) F(1) F(2) F(3)
+#define MANY(F) FEW(F) F(4) F(5) F(6) F(7)
+#define ONE(F) F(0)
+#define ROWS_START(j) VEC y##j = bias ? b : LD(out + i + j * lanes);
+#define ROWS_TERM(j) y##j = MADD(y##j, LD(xt + j * lanes), s);
+#define ROWS_END(j) ST(out + i + j * lanes, y##j);
+#define ROWS_BLOCK(VECS)                                                       \
+    VECS(ROWS_START)                                                           \
+    for (int64_t t = 0; t < k; t++) {                                          \
+      const float *xt = from + off[t] + i;                                     \
+      const VEC s = LOAD_DUP(w + t);                                           \
+      VECS(ROWS_TERM)                                                          \
+    }                                                                          \
+    VECS(ROWS_END)
+#define ROWS(LANES, LANE_MADD)                                                 \
+  enum { lanes = LANES };                                                      \
+  for (int64_t g = 0; g < groups; g++, x += gx, w += gw) {                     \
+    const VEC b = DUP(bias ? bias[g] : 0);                                     \
+    const float *from = x;                                                     \
+    for (int64_t r = 0; r < rows; r++, from += dx, out += n) {                 \
+      int64_t i = 0;                                                           \
+      if (n < lanes) {                                                         \
+        for (; i < n; i++) {                                                   \
+          float y = bias ? bias[g] : out[i];                                   \
+          for (int64_t t = 0; t < k; t++) y = LANE_MADD(y, from[off[t] + i], w[t]); \
+          out[i] = y;                                                          \
+        }                                                                      \
+        continue;                                                              \
+      }                                                                        \
+      VEC last = bias ? b : LD(out + n - lanes);                               \
+      for (; i + 8 * lanes <= n; i += 8 * lanes) { ROWS_BLOCK(MANY) }          \
+      for (; i + 4 * lanes <= n; i += 4 * lanes) { ROWS_BLOCK(FEW) }           \
+      for (; i + lanes <= n; i += lanes) { ROWS_BLOCK(ONE) }                   \
+      if (i < n) {                                                             \
+        i = n - lanes;                                                         \
+        for (int64_t t = 0; t < k; t++) last = MADD(last, LD(from + off[t] + i), LOAD_DUP(w + t)); \
+        ST(out + i, last);                                                     \
+      }                                                                        \
+    }                                                                          \
+  }
+
 // ERF computes the error function of the vectors v0, v1, ... as r0, r1, ... to
 // within a unit in the last place (two without fused operations). Up to 0.92 it is
 // a polynomial in v*v (p), above that 1 - exp(q) with q a polynomial in |v|. From
@@ -203,6 +247,7 @@ void kernel_binary(BINARY_ARGS) { BINARY }
 #define LD vld1q_f32
 #define ST vst1q_f32
 #define DUP vdupq_n_f32
+#define LOAD_DUP vld1q_dup_f32
 #define MADD vfmaq_f32
 #define WIDTH 8
 #define IVEC int32x4_t
@@ -278,6 +323,8 @@ void kernel_row(float *y, const float *x, const float *a, int64_t step,
   ROW(FMADD1)
 }
 
+void kernel_rows(ROWS_ARGS) { ROWS(4, FMADD1) }
+
 #elif defined(__x86_64__)
 
 #include <immintrin.h>
@@ -293,6 +340,7 @@ void kernel_row(float *y, const float *x, const float *a, int64_t step,
 #define LD _mm_loadu_ps
 #define ST _mm_storeu_ps
 #define DUP _mm_set1_ps
+#define LOAD_DUP _mm_load1_ps
 #define MADD(a, x, s) _mm_add_ps(a, _mm_mul_ps(x, s))
 #define WIDTH 8
 #define IVEC __m128i
@@ -370,12 +418,15 @@ void kernel_row(float *y, const float *x, const float *a, int64_t step,
   ROW(MADD1)
 }
 
+void kernel_rows(ROWS_ARGS) { ROWS(4, MADD1) }
+
 #undef VECTORS
 #undef EACH
 #undef VEC
 #undef LD
 #undef ST
 #undef DUP
+#undef LOAD_DUP
 #undef MADD
 #undef WIDTH
 #undef IVEC
@@ -396,6 +447,7 @@ void kernel_row(float *y, const float *x, const float *a, int64_t step,
 #define LD _mm256_loadu_ps
 #define ST _mm256_storeu_ps
 #define DUP _mm256_set1_ps
+#define LOAD_DUP _mm256_broadcast_ss
 #define MADD(a, x, s) _mm256_fmadd_ps(x, s, a)
 #define WIDTH 16
 #define IVEC __m256i
@@ -430,6 +482,11 @@ static void avx2_gelu(float *out, const float *x, int64_t n) { MAP(8, GELU) }
 __attribute__((target("avx2,fma")))
 static void avx2_relu(float *out, const float *x, int64_t n) { MAP(8, RELU) }
 
+#define FMADD1(a, x, s) __builtin_fmaf(x, s, a)
+
+__attribute__((target("avx2,fma")))
+static void avx2_rows(ROWS_ARGS) { ROWS(8, FMADD1) }
+
 __attribute__((target("avx2")))
 static void avx2_binary(BINARY_ARGS) { BINARY }
 
@@ -438,6 +495,7 @@ kernel_erf_fn kernel_avx2_erf(void) { return avx2_erf; }
 kernel_erf_fn kernel_avx2_gelu(void) { return avx2_gelu; }
 kernel_erf_fn kernel_avx2_relu(void) { return avx2_relu; }
 kernel_binary_fn kernel_avx2_binary(void) { return avx2_binary; }
+kernel_rows_fn kernel_avx2_rows(void) { return avx2_rows; }
 
 #else
 
@@ -446,6 +504,7 @@ kernel_erf_fn kernel_avx2_erf(void) { return NULL; }
 kernel_erf_fn kernel_avx2_gelu(void) { return NULL; }
 kernel_erf_fn kernel_avx2_relu(void) { return NULL; }
 kernel_binary_fn kernel_avx2_binary(void) { return NULL; }
+kernel_rows_fn kernel_avx2_rows(void) { return NULL; }
 
 #endif
 
