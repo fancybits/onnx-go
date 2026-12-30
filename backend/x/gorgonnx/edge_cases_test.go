@@ -405,11 +405,17 @@ func TestColumnMajorVectors(t *testing.T) {
 
 // After a run that failed, an input can still be refilled.
 func TestRefilledInputAfterFailure(t *testing.T) {
-	for _, failFirst := range []bool{false, true} {
-		register("TestFail", func() operator { return &failing{} })
+	for i := 0; i < 8; i++ {
+		failFirst, panics, last := i&1 != 0, i&2 != 0, i&4 != 0
+		register("TestFail", func() operator { return &failing{panics: panics} })
 		defer delete(operators, opKey{onnx.NormalizeOpsetDomain(onnx.DefaultOpsetDomain), "TestFail"})
-		g, m := graphModel(t, []int64{2, 2}, nil, []string{"z", "y"},
-			opNode("TestFail", []string{"x"}, []string{"z"}), opNode("Flatten", []string{"x"}, []string{"y"}))
+		nodes := []*ir.NodeProto{opNode("TestFail", []string{"x"}, []string{"z"}), opNode("Flatten", []string{"x"}, []string{"y"})}
+		outputs := []string{"z", "y"}
+		if last { // the view is there when the run fails
+			nodes[0], nodes[1] = nodes[1], nodes[0]
+			outputs[0], outputs[1] = "y", "z"
+		}
+		g, m := graphModel(t, []int64{2, 2}, nil, outputs, nodes...)
 		g.SetReuseResults(true)
 		a, b := []float32{1, 1, 1, 1}, []float32{-1, 1, 1, 1}
 		if !failFirst {
@@ -417,7 +423,11 @@ func TestRefilledInputAfterFailure(t *testing.T) {
 			require.NoError(t, g.Run())
 		}
 		require.NoError(t, m.SetInput(0, dense([]int{2, 2}, b)))
-		require.Error(t, g.Run())
+		if panics {
+			require.Panics(t, func() { _ = g.Run() })
+		} else {
+			require.Error(t, g.Run())
+		}
 		if failFirst {
 			a, b[0] = b, 1
 		} else {
@@ -428,14 +438,17 @@ func TestRefilledInputAfterFailure(t *testing.T) {
 			require.NoError(t, g.Run())
 			out, err := m.GetOutputTensors()
 			require.NoError(t, err)
-			require.Equal(t, a, out[0].Data(), "run %d", run)
-			require.Equal(t, a, out[1].Data(), "run %d", run)
+			require.Equal(t, a, out[0].Data(), "case %d, run %d", i, run)
+			require.Equal(t, a, out[1].Data(), "case %d, run %d", i, run)
 		}
 	}
 }
 
 // failing copies its input, unless that starts with a negative number.
-type failing struct{ copyOp }
+type failing struct {
+	copyOp
+	panics bool
+}
 
 func (*failing) init(onnx.Operation) error { return nil }
 
@@ -446,6 +459,9 @@ func (f *failing) apply(g *Graph, ns ...*Node) (err error) {
 
 func (f *failing) Do(inputs ...gorgonia.Value) (gorgonia.Value, error) {
 	if inputs[0].Data().([]float32)[0] < 0 {
+		if f.panics {
+			panic("negative")
+		}
 		return nil, errors.New("negative")
 	}
 	return f.copyOp.Do(inputs...)

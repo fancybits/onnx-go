@@ -211,12 +211,20 @@ func (g *Graph) RunWithVM(vmType string) error {
 		g.m.Reset()
 	}
 
-	err = g.m.RunAll()
-	if g.reuseResults {
-		g.markResultsInInputs(err == nil)
-	}
-	if err != nil {
+	completed := false
+	defer func() {
+		// What a run that failed or panicked leaves behind is a mix of its results and
+		// those of the run before. The next one starts afresh.
+		if !completed {
+			g.closeVM()
+		}
+	}()
+	if err := g.m.RunAll(); err != nil {
 		return err
+	}
+	completed = true
+	if g.reuseResults {
+		g.markResultsInInputs()
 	}
 
 	// Now sets the output tensor
@@ -270,11 +278,10 @@ func (g *Graph) eachInput(f func(n *Node, t *tensor.Dense) error) error {
 }
 
 // markResultsInInputs finds the results of the last run that are in the memory of an
-// input. If it did not complete, some are still those of a run before, which may have
-// had other inputs, so what was known of them stays.
-func (g *Graph) markResultsInInputs(completed bool) {
+// input.
+func (g *Graph) markResultsInInputs() {
 	for i := range g.results {
-		g.results[i].inInput = g.results[i].inInput && !completed
+		g.results[i].inInput = false
 	}
 	_ = g.eachInput(func(_ *Node, in *tensor.Dense) error {
 		for i, r := range g.results {
