@@ -19,7 +19,7 @@ require (
 	golang.org/x/sys v0.42.0
 	golang.org/x/tools v0.43.0
 	gonum.org/v1/gonum v0.18.0
-	gorgonia.org/gorgonia v0.9.19-0.20261230035354-44c082452f7d //ct
+	gorgonia.org/gorgonia v0.9.19-0.20261230123049-55fb76495eff //ct
 	gorgonia.org/tensor v0.9.25-0.20261229031704-8fda3f20d5b0
 )
 
@@ -46,5 +46,3 @@ require (
 	gorgonia.org/vecf32 v0.9.1-0.20261228221526-90d41cb39c88 // indirect
 	gorgonia.org/vecf64 v0.9.1-0.20261228220846-cd898527cadd // indirect
 )
-
-replace gorgonia.org/gorgonia => github.com/fancybits/gorgonia v0.0.0-20261230045723-dd4c2f4a431c
