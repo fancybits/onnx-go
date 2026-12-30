@@ -4,6 +4,7 @@ import (
 	"math/rand"
 	"testing"
 
+	"github.com/owulveryck/onnx-go/internal/onnx/ir"
 	"github.com/stretchr/testify/require"
 	"gorgonia.org/tensor"
 )
@@ -187,5 +188,39 @@ func TestGemmShapes(t *testing.T) {
 			}
 		}
 		checkOp(t, op, want, a, b, c)
+	}
+}
+
+// Operators prepare constant weights once, but a program can still replace them.
+func TestReplacedWeights(t *testing.T) {
+	x := []float32{1, 2, 3, 4}
+	for _, tc := range []struct {
+		op              string
+		shape, wShape   []int64
+		weight, another []float32
+	}{
+		{"MatMul", []int64{2, 2}, []int64{2, 2}, []float32{1, 0, 0, 1}, []float32{2, 0, 0, 2}},
+		{"Gemm", []int64{2, 2}, []int64{2, 2}, []float32{1, 0, 0, 1}, []float32{2, 0, 0, 2}},
+		{"Conv", []int64{1, 1, 2, 2}, []int64{1, 1, 1, 1}, []float32{1}, []float32{2}},
+	} {
+		t.Run(tc.op, func(t *testing.T) {
+			in, wIn := make([]int, len(tc.shape)), make([]int, len(tc.shape))
+			for i := range in {
+				in[i], wIn[i] = int(tc.shape[i]), int(tc.wShape[i])
+			}
+			g, m := graphModel(t, tc.shape, []*ir.TensorProto{floatInit("w", tc.wShape, tc.weight...)}, []string{"y"},
+				opNode(tc.op, []string{"x", "w"}, []string{"y"}))
+			require.Equal(t, x, runFloats(t, g, m, in, x...)[0].Data())
+			w, ok := m.GetNodeByName("w")
+			require.True(t, ok)
+			require.NoError(t, w.(*Node).SetTensor(tensor.New(tensor.WithShape(wIn...), tensor.WithBacking(tc.another))))
+			for i := 0; i < 2; i++ {
+				require.Equal(t, []float32{2, 4, 6, 8}, runFloats(t, g, m, in, x...)[0].Data())
+				// One that is refused changes nothing
+				wrong := append([]int(nil), wIn...)
+				wrong[len(wrong)-1]++
+				require.Error(t, w.(*Node).SetTensor(tensor.New(tensor.WithShape(wrong...), tensor.Of(tensor.Float32))))
+			}
+		})
 	}
 }

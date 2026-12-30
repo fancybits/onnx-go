@@ -200,3 +200,45 @@ func BenchmarkConv(b *testing.B) {
 		}
 	}
 }
+
+func TestMulRows(t *testing.T) {
+	r := rand.New(rand.NewSource(1))
+	for i := 0; i < 300; i++ {
+		m, k, n := 1+r.Intn(6), r.Intn(200), 1+r.Intn(60)
+		a, w := random[float64](r, m*k), random[float64](r, k*n)
+		for i := range a {
+			a[i] = float64(r.Intn(19) - 9)
+		}
+		for i := range w {
+			w[i] = float64(r.Intn(19) - 9)
+		}
+		a32, w32 := make([]float32, len(a)), make([]float32, len(w))
+		for i, v := range a {
+			a32[i] = float32(v)
+		}
+		for i, v := range w {
+			w32[i] = float32(v)
+		}
+		want, want32 := make([]float64, m*n), make([]float32, m*n)
+		for i := range want {
+			for j := 0; j < k; j++ {
+				want[i] += a[i/n*k+j] * w[j*n+i%n]
+			}
+			want32[i] = float32(want[i])
+		}
+		// Whatever is in the result before
+		out, out32 := random[float64](r, m*n), random[float32](r, m*n)
+		MulRows(1+r.Intn(3), out, a, w, k, n)
+		require.Equal(t, want, out)
+		MulRows(1+r.Intn(3), out32, a32, w32, k, n)
+		require.Equal(t, want32, out32)
+	}
+	const m, k, n = 3, 700, 501
+	a, w := random[float32](r, m*k), random[float32](r, k*n)
+	want, out := make([]float32, m*n), make([]float32, m*n)
+	MulRows(1, want, a, w, k, n)
+	for threads := 2; threads < 5; threads++ {
+		MulRows(threads, out, a, w, k, n)
+		require.Equal(t, want, out)
+	}
+}

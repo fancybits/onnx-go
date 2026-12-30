@@ -129,13 +129,17 @@ func (p *product[T]) gemm(o *gemm, out, a, b, c []T, k, n, rowStride, colStride 
 	if o.transA {
 		a = transposed(a, len(out)/n)
 	}
-	if !o.constant || p.MatMul == nil {
-		if o.transB {
-			b = transposed(b, k)
+	switch {
+	case !o.transB:
+		p.mul(o.threads.count(), o.constant, out, a, b, k, n)
+	case !o.constant:
+		p.mul(o.threads.count(), false, out, a, transposed(b, k), k, n)
+	default:
+		if p.MatMul == nil {
+			p.set(transposed(b, k), k, n)
 		}
-		p.set(b, k, n)
+		p.Run(o.threads.count(), out, a)
 	}
-	p.Run(o.threads.count(), out, a)
 
 	alpha, beta := T(o.alpha), T(o.beta)
 	if alpha == 1 && beta == 0 {

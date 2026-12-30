@@ -181,10 +181,7 @@ func (p *product[T]) run(m *matMulOp, s matMulShapes, out, x, y []T) {
 	threads := m.threads.count()
 	if s.batchY.TotalSize() == 1 {
 		// All matrices of x are the rows of one.
-		if !m.constant || p.MatMul == nil {
-			p.set(y, s.k, s.cols)
-		}
-		p.Run(threads, out, x)
+		p.mul(threads, m.constant, out, x, y, s.k, s.cols)
 		return
 	}
 	sizeX, sizeY, size := s.rows*s.k, s.k*s.cols, s.rows*s.cols
@@ -201,12 +198,35 @@ func (p *product[T]) run(m *matMulOp, s matMulShapes, out, x, y []T) {
 				iy += c
 			}
 		}
+		z, x, y := out[i*size:(i+1)*size], x[ix*sizeX:(ix+1)*sizeX], y[iy*sizeY:(iy+1)*sizeY]
+		if s.rows <= fewRows {
+			kernel.MulRows(threads, z, x, y, s.k, s.cols)
+			continue
+		}
 		if iy != last {
-			p.set(y[iy*sizeY:(iy+1)*sizeY], s.k, s.cols)
+			p.set(y, s.k, s.cols)
 			last = iy
 		}
-		p.Run(threads, out[i*size:(i+1)*size], x[ix*sizeX:(ix+1)*sizeX])
+		p.Run(threads, z, x)
 	}
+}
+
+// fewRows is up to how many rows it takes longer to prepare a matrix than to
+// multiply them with it as it is.
+const fewRows = 4
+
+// mul sets out to the product of x, which has k columns, and y, which is (k, n). If
+// y is constant, it has to be the same every time.
+func (p *product[T]) mul(threads int, constant bool, out, x, y []T, k, n int) {
+	rows := len(out) / n
+	if rows == 1 || (!constant && rows <= fewRows) {
+		kernel.MulRows(threads, out, x, y, k, n)
+		return
+	}
+	if !constant || p.MatMul == nil {
+		p.set(y, k, n)
+	}
+	p.Run(threads, out, x)
 }
 
 // set makes y, which is (k, n), the right operand.

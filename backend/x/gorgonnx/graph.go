@@ -130,8 +130,8 @@ func (g *Graph) Run() error {
 // must not have Reset called on before its first run.
 func (g *Graph) prepare(vmType string) (fresh bool, err error) {
 	// A new input shape invalidates the built graph: the old shape is baked
-	// into every node derived from it.
-	if g.exprgraph != nil && g.inputShapeChanged() {
+	// into every node derived from it. So does a new value of a constant.
+	if g.exprgraph != nil && g.inputChanged() {
 		g.Reset()
 	}
 
@@ -231,14 +231,14 @@ func (g *Graph) RunWithVM(vmType string) error {
 	return nil
 }
 
-// inputShapeChanged reports whether any leaf carries a tensor the built graph
+// inputChanged reports whether any leaf carries a tensor the built graph
 // can no longer accept. Operation nodes are skipped: their shapes follow from
 // their inputs.
-func (g *Graph) inputShapeChanged() bool {
+func (g *Graph) inputChanged() bool {
 	it := g.g.Nodes()
 	for it.Next() {
 		n := it.Node().(*Node)
-		if n.operation == nil && n.shapeChanged() {
+		if n.operation == nil && n.outdated() {
 			return true
 		}
 	}
@@ -274,7 +274,7 @@ func (g *Graph) Reset() {
 	it := g.g.Nodes()
 	for it.Next() {
 		n := it.Node().(*Node)
-		n.gorgoniaNode = nil
+		n.gorgoniaNode, n.replaced = nil, false
 		// Clear tensor values for operation nodes (not inputs/constants)
 		// Input tensors will be set again via SetInput before next Run().
 		// Drop the provenance flag with the value it describes: the rebuild
