@@ -36,10 +36,6 @@ func (a *{{ .GorgonnxOp }}) apply(g *Graph, n ...*Node) error {
 	{{ if .Broadcastable }}
 	x, y, err := broadcast(children[0], children[1])
 	if err != nil {
-		var notImpl *onnx.ErrNotImplemented
-		if errors.As(err, &notImpl) {
-			notImpl.Operator = "{{ .ONNXOpType }} / {{ .GorgonnxOp }}"
-		}
 		return err
 	}
 	n[0].gorgoniaNode, err = gorgonia.{{ .GorgoniaOp }}(x,y)

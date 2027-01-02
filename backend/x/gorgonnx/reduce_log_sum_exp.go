@@ -1,8 +1,11 @@
 package gorgonnx
 
 import (
+	"math"
+
 	"github.com/owulveryck/onnx-go"
 	"gorgonia.org/gorgonia"
+	"gorgonia.org/tensor"
 )
 
 // ReduceLogSumExp computes log(sum(exp(x))) over the selected axes.
@@ -28,6 +31,9 @@ func newLogSumExp() operator {
 	return &logSumExp{
 		reducer: reducer{
 			name:     "ReduceLogSumExp",
+			pre:      gorgonia.Exp,
+			reduce:   gorgonia.Sum,
+			post:     gorgonia.Log,
 			keepdims: true,
 		},
 	}
@@ -51,10 +57,13 @@ func (r *logSumExp) apply(g *Graph, ns ...*Node) error {
 	if err != nil {
 		return err
 	}
-	if len(axes) == 0 {
+	if len(axes) == 0 { // the exponential and the logarithm cancel out
 		n.gorgoniaNode = input
 
 		return nil
+	}
+	if inputShape.TotalSize() == 0 {
+		return r.reducer.apply(g, ns...)
 	}
 
 	// The maximum along the reduced axes, in both shapes: collapsed to add
@@ -65,25 +74,17 @@ func (r *logSumExp) apply(g *Graph, ns ...*Node) error {
 			return err
 		}
 	}
+	// An infinite one can't be subtracted: Inf-Inf is NaN. With the largest finite
+	// number instead the result is right.
+	if maxCollapsed, err = clampFinite(g, maxCollapsed); err != nil {
+		return err
+	}
 	maxKept, err := gorgonia.Reshape(maxCollapsed, keptShape(inputShape, axes))
 	if err != nil {
 		return err
 	}
 
-	// Materialize the max to the input's full shape rather than broadcasting
-	// it. gorgonia's BroadcastPattern is a single byte split into two nibbles,
-	// so it addresses at most 4 dimensions per operand (bcAllowableAxes); an
-	// axis index of 4 silently sets a bit belonging to the other operand, and
-	// 8 or above shifts out entirely. Tiling has no such limit, and the shapes
-	// then match exactly, so the subtraction needs no broadcast at all.
-	repeats := make([]int64, len(inputShape))
-	for i := range repeats {
-		repeats[i] = 1
-	}
-	for _, axis := range axes {
-		repeats[axis] = int64(inputShape[axis])
-	}
-	maxFull, err := gorgonia.ApplyOp(&tileOp{repeats: repeats}, maxKept)
+	maxFull, err := expandTo(maxKept, inputShape)
 	if err != nil {
 		return err
 	}
@@ -118,4 +119,27 @@ func (r *logSumExp) apply(g *Graph, ns ...*Node) error {
 	n.gorgoniaNode = result
 
 	return nil
+}
+
+// clampFinite replaces infinite elements by the largest finite ones. NaN stays.
+func clampFinite(g *Graph, x *gorgonia.Node) (*gorgonia.Node, error) {
+	var lowest, highest interface{}
+	switch x.Dtype() {
+	case tensor.Float32:
+		lowest, highest = float32(-math.MaxFloat32), float32(math.MaxFloat32)
+	case tensor.Float64:
+		lowest, highest = -math.MaxFloat64, math.MaxFloat64
+	default:
+		return x, nil
+	}
+	for _, bound := range []interface{}{lowest, highest} {
+		limit, err := expandTo(gorgonia.NodeFromAny(g.exprgraph, bound, gorgonia.WithName(getUniqNodeName("finite"))), x.Shape())
+		if err != nil {
+			return nil, err
+		}
+		if x, err = gorgonia.ApplyOp(&minMaxOp{max: bound == lowest}, x, limit); err != nil {
+			return nil, err
+		}
+	}
+	return x, nil
 }

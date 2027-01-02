@@ -39,10 +39,6 @@ func (a *hadamardProd) apply(g *Graph, n ...*Node) error {
 
 	x, y, err := broadcast(children[0], children[1])
 	if err != nil {
-		var notImpl *onnx.ErrNotImplemented
-		if errors.As(err, &notImpl) {
-			notImpl.Operator = "Mul / hadamardProd"
-		}
 		return err
 	}
 	n[0].gorgoniaNode, err = gorgonia.HadamardProd(x, y)
@@ -79,10 +75,6 @@ func (a *hadamardDiv) apply(g *Graph, n ...*Node) error {
 
 	x, y, err := broadcast(children[0], children[1])
 	if err != nil {
-		var notImpl *onnx.ErrNotImplemented
-		if errors.As(err, &notImpl) {
-			notImpl.Operator = "Div / hadamardDiv"
-		}
 		return err
 	}
 	n[0].gorgoniaNode, err = gorgonia.HadamardDiv(x, y)
@@ -119,10 +111,6 @@ func (a *sub) apply(g *Graph, n ...*Node) error {
 
 	x, y, err := broadcast(children[0], children[1])
 	if err != nil {
-		var notImpl *onnx.ErrNotImplemented
-		if errors.As(err, &notImpl) {
-			notImpl.Operator = "Sub / sub"
-		}
 		return err
 	}
 	n[0].gorgoniaNode, err = gorgonia.Sub(x, y)
@@ -159,10 +147,6 @@ func (a *add) apply(g *Graph, n ...*Node) error {
 
 	x, y, err := broadcast(children[0], children[1])
 	if err != nil {
-		var notImpl *onnx.ErrNotImplemented
-		if errors.As(err, &notImpl) {
-			notImpl.Operator = "Add / add"
-		}
 		return err
 	}
 	n[0].gorgoniaNode, err = gorgonia.Add(x, y)

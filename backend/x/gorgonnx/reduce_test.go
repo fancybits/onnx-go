@@ -122,8 +122,8 @@ func TestReduceLogSumExpHighRank(t *testing.T) {
 	}
 }
 
-// TestReduceNoopWithEmptyAxes: with the flag set and no axes selected the
-// operator is an identity, not a full collapse.
+// TestReduceNoopWithEmptyAxes: with the flag set and no axes selected nothing is
+// summed up.
 func TestReduceNoopWithEmptyAxes(t *testing.T) {
 	in := tensor.New(tensor.WithShape(2, 3), tensor.WithBacking([]float32{1, 2, 3, 4, 5, 6}))
 
@@ -143,6 +143,68 @@ func TestReduceNoopWithEmptyAxes(t *testing.T) {
 	}
 	if !collapsed.Shape().Eq(tensor.Shape{1, 1}) {
 		t.Errorf("shape %v, want (1,1) without noop_with_empty_axes", collapsed.Shape())
+	}
+}
+
+// Without an axis to reduce, each element still is squared, for example.
+func TestReduceNothingToReduce(t *testing.T) {
+	for _, tc := range []struct {
+		op   string
+		x    float32
+		want float64
+	}{
+		{"ReduceSum", -3, -3},
+		{"ReduceMean", -3, -3},
+		{"ReduceMax", -3, -3},
+		{"ReduceL1", -3, 3},
+		{"ReduceL2", -3, 3},
+		{"ReduceSumSquare", -3, 9},
+		{"ReduceLogSum", 3, math.Log(3)},
+		{"ReduceLogSumExp", -3, -3},
+	} {
+		got, err := applyReduce(t, tc.op, nil, tensor.New(tensor.FromScalar(tc.x)))
+		if err != nil {
+			t.Errorf("%s of a scalar: %v", tc.op, err)
+		} else if v := float64(firstFloat32(t, got)); math.Abs(v-tc.want) > 1e-6 || len(got.Shape()) != 0 {
+			t.Errorf("%s of the scalar %v is %v with shape %v, want %v", tc.op, tc.x, v, got.Shape(), tc.want)
+		}
+
+		in := tensor.New(tensor.WithShape(2, 1), tensor.WithBacking([]float32{tc.x, tc.x}))
+		got, err = applyReduce(t, tc.op, map[string]interface{}{"noop_with_empty_axes": int64(1)}, in)
+		if err != nil {
+			t.Errorf("%s without axes: %v", tc.op, err)
+		} else if v := float64(firstFloat32(t, got)); math.Abs(v-tc.want) > 1e-6 || !got.Shape().Eq(tensor.Shape{2, 1}) {
+			t.Errorf("%s of %v without axes is %v with shape %v, want %v", tc.op, tc.x, v, got.Shape(), tc.want)
+		}
+	}
+}
+
+func TestReduceWithoutElements(t *testing.T) {
+	for op, want := range map[string]float64{
+		"ReduceSum": 0, "ReduceMean": 0, "ReduceL1": 0, "ReduceL2": 0, "ReduceSumSquare": 0,
+		"ReduceMax": math.Inf(-1), "ReduceLogSum": math.Inf(-1), "ReduceLogSumExp": math.Inf(-1),
+	} {
+		got, err := applyReduce(t, op, map[string]interface{}{"axes": []int64{1}, "keepdims": int64(0)},
+			tensor.New(tensor.WithShape(2, 0, 3), tensor.Of(tensor.Float32)))
+		if err != nil {
+			t.Errorf("%s: %v", op, err)
+		} else if v := float64(firstFloat32(t, got)); v != want || !got.Shape().Eq(tensor.Shape{2, 3}) {
+			t.Errorf("%s is %v with shape %v, want %v", op, v, got.Shape(), want)
+		}
+	}
+}
+
+func TestReduceLogSumExpInfinite(t *testing.T) {
+	inf := math.Inf(1)
+	for _, tc := range []struct{ a, b, want float64 }{{inf, 1, inf}, {-inf, 1, 1}, {-inf, -inf, -inf}, {inf, -inf, inf}, {math.NaN(), 1, math.NaN()}} {
+		got, err := applyReduce(t, "ReduceLogSumExp", nil,
+			tensor.New(tensor.WithShape(2), tensor.WithBacking([]float32{float32(tc.a), float32(tc.b)})))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v := float64(firstFloat32(t, got)); v != tc.want && !(math.IsNaN(v) && math.IsNaN(tc.want)) {
+			t.Errorf("of %v and %v: got %v, want %v", tc.a, tc.b, v, tc.want)
+		}
 	}
 }
 

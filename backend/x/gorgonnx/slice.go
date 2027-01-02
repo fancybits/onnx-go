@@ -11,7 +11,7 @@ import (
 )
 
 // https://github.com/onnx/onnx/blob/main/docs/Operators.md#Slice
-// ONNX Opset 10+: starts, ends, axes, steps are inputs (not attributes)
+// Before opset 10, starts, ends and axes are attributes instead of inputs.
 
 func init() {
 	register("Slice", newSlice)
@@ -177,7 +177,10 @@ func (s *sliceOp) String() string {
 func (s *sliceOp) WriteHash(h hash.Hash) { writeString(h, s) }
 func (s *sliceOp) Hashcode() uint32      { return hashString(s) }
 
-type slice struct{}
+type slice struct {
+	// before opset 10
+	starts, ends, axes []int64
+}
 
 func newSlice() operator {
 	return &slice{}
@@ -208,38 +211,33 @@ func (s *slice) apply(g *Graph, ns ...*Node) error {
 	// starts/ends/axes/steps are baked into the slice the graph performs — they
 	// determine the output shape — so they have to be read at build time
 	// whatever their provenance. See staticTensorFromNode.
-	startsTensor := staticTensorFromNode(startsNode)
-	endsTensor := staticTensorFromNode(endsNode)
+	starts, ends, axes := s.starts, s.ends, s.axes
+	paramsConst := true
+	if starts == nil || ends == nil {
+		startsTensor := staticTensorFromNode(startsNode)
+		endsTensor := staticTensorFromNode(endsNode)
+		if startsTensor == nil {
+			return fmt.Errorf("slice: starts input is missing or not a constant tensor")
+		}
+		if endsTensor == nil {
+			return fmt.Errorf("slice: ends input is missing or not a constant tensor")
+		}
+		starts = tensorToInt64Slice(startsTensor)
+		ends = tensorToInt64Slice(endsTensor)
 
-	if startsTensor == nil {
-		return fmt.Errorf("slice: starts input is missing or not a constant tensor")
+		// A parameter read above may have come from a graph input, so anything
+		// derived from it is not a compile-time constant. Track that, so the fold
+		// below cannot claim provenance its inputs do not have. Omitted optional
+		// inputs contribute nothing: their defaults are constants.
+		paramsConst = isConstNode(startsNode) && isConstNode(endsNode)
 	}
-	if endsTensor == nil {
-		return fmt.Errorf("slice: ends input is missing or not a constant tensor")
-	}
-
-	starts := tensorToInt64Slice(startsTensor)
-	ends := tensorToInt64Slice(endsTensor)
-
-	// A parameter read above may have come from a graph input, so anything
-	// derived from it is not a compile-time constant. Track that, so the fold
-	// below cannot claim provenance its inputs do not have. Omitted optional
-	// inputs contribute nothing: their defaults are constants.
-	paramsConst := isConstNode(startsNode) && isConstNode(endsNode)
 
 	// Optional axes (defaults to 0, 1, 2, ...)
-	var axes []int64
 	if axesTensor := staticTensorFromNode(axesNode); axesTensor != nil {
 		axes = tensorToInt64Slice(axesTensor)
 		paramsConst = paramsConst && isConstNode(axesNode)
-	} else {
-		axesLen := len(starts)
-		if axesLen > numDims {
-			axesLen = numDims
-			starts = starts[:axesLen]
-			ends = ends[:axesLen]
-		}
-		axes = make([]int64, axesLen)
+	} else if axes == nil {
+		axes = make([]int64, len(starts))
 		for i := range axes {
 			axes[i] = int64(i)
 		}
@@ -255,6 +253,9 @@ func (s *slice) apply(g *Graph, ns ...*Node) error {
 		for i := range steps {
 			steps[i] = 1
 		}
+	}
+	if len(ends) != len(starts) || len(axes) != len(starts) || len(steps) != len(starts) {
+		return fmt.Errorf("slice: starts %v, ends %v, axes %v and steps %v have different lengths", starts, ends, axes, steps)
 	}
 
 	// Validate axes
@@ -294,5 +295,12 @@ func (s *slice) apply(g *Graph, ns ...*Node) error {
 }
 
 func (s *slice) init(o onnx.Operation) error {
+	for name, dst := range map[string]*[]int64{"starts": &s.starts, "ends": &s.ends, "axes": &s.axes} {
+		if attr, ok := o.Attributes[name]; ok {
+			if *dst, ok = attr.([]int64); !ok {
+				return fmt.Errorf("slice: attribute %s is not a list of integers", name)
+			}
+		}
+	}
 	return nil
 }

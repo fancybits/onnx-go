@@ -180,3 +180,41 @@ func TestGemmConstantBias(t *testing.T) {
 		})
 	}
 }
+
+// Before opset 10 the bounds are attributes.
+func TestSliceAttributes(t *testing.T) {
+	g, m := singleOpModel(t, 9, "Slice", []int64{3, 4}, nil,
+		intsAttr("starts", 1, -3), intsAttr("ends", 1000, -1), intsAttr("axes", 0, 1))
+	out := runRange(t, g, m, 3, 4)
+	assert.Equal(t, tensor.Shape{2, 2}, out.Shape())
+	assert.Equal(t, []float32{5, 6, 9, 10}, out.Data())
+
+	g, m = singleOpModel(t, 9, "Slice", []int64{3, 4}, nil, intsAttr("starts", 2), intsAttr("ends", 3))
+	assert.Equal(t, []float32{8, 9, 10, 11}, runRange(t, g, m, 3, 4).Data())
+}
+
+func TestSliceDifferentLengths(t *testing.T) {
+	g, m := singleOpModel(t, 9, "Slice", []int64{3, 4}, nil, intsAttr("starts", 1, 1), intsAttr("ends", 2))
+	require.NoError(t, m.SetInput(0, tensor.New(tensor.WithShape(3, 4), tensor.Of(tensor.Float32))))
+	assert.Error(t, g.Run())
+}
+
+func TestSoftmaxWithoutElements(t *testing.T) {
+	g, m := singleOpModel(t, 13, "Softmax", []int64{2, 0}, nil)
+	require.NoError(t, m.SetInput(0, tensor.New(tensor.WithShape(2, 0), tensor.Of(tensor.Float32))))
+	require.NoError(t, g.Run())
+	outs, err := m.GetOutputTensors()
+	require.NoError(t, err)
+	assert.Equal(t, tensor.Shape{2, 0}, outs[0].Shape())
+}
+
+// The shape of a scalar is an empty list.
+func TestReshapeToScalar(t *testing.T) {
+	g, m := singleOpModel(t, 13, "Reshape", []int64{1, 1}, []*ir.TensorProto{{Name: "shape", DataType: int32(ir.TensorProto_INT64), Dims: []int64{0}}})
+	require.NoError(t, m.SetInput(0, tensor.New(tensor.WithShape(1, 1), tensor.WithBacking([]float32{7}))))
+	require.NoError(t, g.Run())
+	outs, err := m.GetOutputTensors()
+	require.NoError(t, err)
+	assert.Empty(t, outs[0].Shape())
+	assert.Equal(t, float32(7), outs[0].Data())
+}

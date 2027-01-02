@@ -76,6 +76,10 @@ func TestBroadcast(t *testing.T) {
 		{tensor.Shape{2, 3}, tensor.Shape{1}, tensor.Shape{2, 3}},
 		// Two vectors.
 		{tensor.Shape{3}, tensor.Shape{1}, tensor.Shape{3}},
+		// More dimensions than Gorgonia's Broadcast knows.
+		{tensor.Shape{2, 1, 2, 1, 3}, tensor.Shape{2, 1, 4, 1}, tensor.Shape{2, 2, 2, 4, 3}},
+		// Scalars.
+		{tensor.Shape{2, 3}, tensor.Shape{}, tensor.Shape{2, 3}},
 		// Ranks that differ by more than one.
 		{tensor.Shape{2, 3, 4, 5}, tensor.Shape{4, 5}, tensor.Shape{2, 3, 4, 5}},
 		{tensor.Shape{2, 3, 1, 5}, tensor.Shape{4, 1}, tensor.Shape{2, 3, 4, 5}},

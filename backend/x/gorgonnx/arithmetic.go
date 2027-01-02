@@ -42,17 +42,11 @@ func (o *arithmeticOp) Arity() int { return 2 }
 
 func (o *arithmeticOp) Type() hm.Type {
 	a := hm.TypeVariable('a')
-	of := func(dims int) hm.Type {
-		if dims == 0 {
-			return a
-		}
-		return gorgonia.TensorType{Dims: dims, Of: a}
-	}
 	dims := o.dims[0]
 	if o.dims[1] > dims {
 		dims = o.dims[1]
 	}
-	return hm.NewFnType(of(o.dims[0]), of(o.dims[1]), of(dims))
+	return hm.NewFnType(typeOf(o.dims[0], a), typeOf(o.dims[1], a), typeOf(dims, a))
 }
 
 func (o *arithmeticOp) InferShape(inputs ...gorgonia.DimSizer) (tensor.Shape, error) {

@@ -69,39 +69,43 @@ func (a *concat) apply(g *Graph, ns ...*Node) error {
 		return nil
 	}
 
-	// An input that is empty along the axis may have another number of
-	// dimensions than the rest. At least one input is not a proven constant, so
-	// the value cannot be folded away at build time, but the *shape* of every
-	// input is still static and known now: filter out any input whose concat
-	// axis is zero. This only drops operands
-	// that contribute no elements to the result, so it cannot change what
-	// the op computes, and it runs after the constant-provenance check
-	// above, so it cannot turn a non-constant concat into a constant one.
+	kept := withElements(valid)
+	nodes = nodes[:0]
+	for _, in := range kept {
+		nodes = append(nodes, in.gorgoniaNode)
+	}
 	axis := a.axis
 	if axis < 0 {
-		axis += len(nodes[0].Shape())
+		axis += nodes[0].Dims()
 	}
-	var symNodes []*gorgonia.Node
-	for _, gn := range nodes {
-		shape := gn.Shape()
-		if axis < len(shape) && shape[axis] == 0 {
-			continue
-		}
-		symNodes = append(symNodes, gn)
-	}
-
-	if len(symNodes) == 0 {
-		// Every input is empty along the concat axis: nothing to
-		// concatenate. Match concatTensors' degenerate case.
-		n.gorgoniaNode = gorgonia.NodeFromAny(g.exprgraph,
-			tensor.New(tensor.WithShape(0), tensor.Of(nodes[0].Dtype())),
-			gorgonia.WithName(getUniqNodeName("concat_empty")))
-		return nil
-	}
-
 	var err error
-	n.gorgoniaNode, err = concatNodes(axis, symNodes...)
+	n.gorgoniaNode, err = concatNodes(axis, nodes...)
 	return err
+}
+
+// withElements returns the inputs that have elements: the shape of the others does not
+// have to fit. Exporters write an empty list as a tensor of shape (0), for example,
+// whatever it is a list of. If all of them are empty, it returns those that set the
+// shape of the result.
+func withElements(inputs []*Node) []*Node {
+	var kept []*Node
+	for _, in := range inputs {
+		if in.gorgoniaNode.Shape().TotalSize() > 0 {
+			kept = append(kept, in)
+		}
+	}
+	if len(kept) > 0 {
+		return kept
+	}
+	for _, in := range inputs {
+		if in.gorgoniaNode.Dims() > 1 {
+			kept = append(kept, in)
+		}
+	}
+	if len(kept) > 0 {
+		return kept
+	}
+	return inputs
 }
 
 // concatNodes concatenates nodes along axis.
@@ -209,44 +213,22 @@ func (c *concatOp) Hashcode() uint32      { return hashString(c) }
 // concatTensors concatenates constant tensors along the specified axis. Every
 // child must carry compile-time constant provenance; callers establish that.
 func concatTensors(axis int, children []*Node) (tensor.Tensor, error) {
-	if len(children) == 0 {
-		return nil, errors.New("concat: no tensors to concatenate")
-	}
-
-	var tensors []tensor.Tensor
-	var dtype tensor.Dtype
-	for i, child := range children {
+	var kept []gorgonia.Value
+	for _, child := range withElements(children) {
 		t := constTensorFromNode(child)
 		if t == nil {
-			return nil, fmt.Errorf("concat: input %d is not a constant tensor", i)
+			return nil, errors.New("concat: an input is not a constant tensor")
 		}
-		if dtype == (tensor.Dtype{}) {
-			dtype = t.Dtype()
-		}
-		// Filter out empty tensors - workaround for tensor.Concat bug
-		// https://github.com/gorgonia/tensor panics on empty tensors
-		if t.Shape().TotalSize() > 0 {
-			tensors = append(tensors, t)
-		}
+		kept = append(kept, t)
 	}
-
-	// Handle negative axis
-	if len(tensors) > 0 {
-		firstShape := tensors[0].Shape()
-		if axis < 0 {
-			axis = len(firstShape) + axis
-		}
+	if axis < 0 {
+		axis += len(kept[0].Shape())
 	}
-
-	// Handle edge cases after filtering
-	if len(tensors) == 0 {
-		return tensor.New(tensor.WithShape(0), tensor.Of(dtype)), nil
+	result, err := (&concatOp{axis: axis, inputs: len(kept)}).Do(kept...)
+	if err != nil {
+		return nil, err
 	}
-	if len(tensors) == 1 {
-		return tensors[0], nil
-	}
-
-	return tensor.Concat(axis, tensors[0], tensors[1:]...)
+	return result.(tensor.Tensor), nil
 }
 
 func (a *concat) init(o onnx.Operation) error {
