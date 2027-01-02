@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"gorgonia.org/tensor"
 )
 
 func TestNewTensor_float32(t *testing.T) {
@@ -498,4 +499,23 @@ func TestNewTensor_int64_noData(t *testing.T) {
 	}
 	_, err := txInt64.Tensor()
 	assert.EqualError(t, err, "No data found")
+}
+
+// A tensor without elements has no data, whatever its type.
+func TestNewTensor_empty(t *testing.T) {
+	for _, dataType := range []TensorProto_DataType{TensorProto_FLOAT, TensorProto_INT64, TensorProto_BOOL} {
+		for _, raw := range [][]byte{nil, {}} {
+			x, err := (&TensorProto{Dims: []int64{2, 0}, DataType: int32(dataType), RawData: raw}).Tensor()
+			assert.NoError(t, err)
+			assert.Equal(t, tensor.Shape{2, 0}, x.Shape())
+		}
+	}
+}
+
+// These don't count as empty, although their product is 0 or less.
+func TestNewTensor_wrongDimensions(t *testing.T) {
+	for _, dims := range [][]int64{{1 << 32, 1 << 32}, {-1, 0}, {-2}} {
+		_, err := (&TensorProto{Dims: dims, DataType: int32(TensorProto_FLOAT)}).Tensor()
+		assert.Error(t, err, "%v", dims)
+	}
 }

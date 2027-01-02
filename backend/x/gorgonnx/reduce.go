@@ -6,6 +6,7 @@ import (
 
 	"github.com/owulveryck/onnx-go"
 	"gorgonia.org/gorgonia"
+	"gorgonia.org/tensor"
 )
 
 // Shared machinery for the ONNX reduction family. Every member selects axes
@@ -26,6 +27,10 @@ type reducer struct {
 	pre    unaryFn
 	reduce reduceFn
 	post   unaryFn
+
+	// ofNothing is the result of reducing an axis without elements. For a mean, which
+	// ONNX leaves undefined, 0 is what onnxruntime returns.
+	ofNothing float64
 
 	axes     []int
 	keepdims bool
@@ -68,13 +73,8 @@ func (r *reducer) apply(g *Graph, ns ...*Node) error {
 		return err
 	}
 
-	// An empty selection with noop_with_empty_axes set means "do nothing".
-	if len(axes) == 0 {
-		n.gorgoniaNode = input
-
-		return nil
-	}
-
+	// A scalar, or noop_with_empty_axes, leaves no axis to reduce. What happens to
+	// each element before and after it still does.
 	result := input
 	if r.pre != nil {
 		if result, err = r.pre(result); err != nil {
@@ -83,9 +83,15 @@ func (r *reducer) apply(g *Graph, ns ...*Node) error {
 	}
 
 	// Descending, so reducing one axis does not shift the index of the next.
-	for _, axis := range axes {
-		if result, err = r.reduce(result, axis); err != nil {
+	if inputShape.TotalSize() == 0 && len(axes) > 0 {
+		if result, err = r.reduceNothing(g, input, axes); err != nil {
 			return err
+		}
+	} else {
+		for _, axis := range axes {
+			if result, err = r.reduce(result, axis); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -95,7 +101,7 @@ func (r *reducer) apply(g *Graph, ns ...*Node) error {
 		}
 	}
 
-	if r.keepdims {
+	if r.keepdims && len(axes) > 0 {
 		if result, err = gorgonia.Reshape(result, keptShape(inputShape, axes)); err != nil {
 			return err
 		}
@@ -104,6 +110,31 @@ func (r *reducer) apply(g *Graph, ns ...*Node) error {
 	n.gorgoniaNode = result
 
 	return nil
+}
+
+// reduceNothing is the result for an input without elements, which Gorgonia's
+// reductions don't support.
+func (r *reducer) reduceNothing(g *Graph, input *gorgonia.Node, axes []int) (*gorgonia.Node, error) {
+	shape := input.Shape().Clone()
+	for _, axis := range axes { // descending
+		shape = append(shape[:axis], shape[axis+1:]...)
+	}
+	t := newDense(shape, input.Dtype())
+	if r.ofNothing != 0 && shape.TotalSize() > 0 {
+		var err error
+		switch input.Dtype() {
+		case tensor.Float32:
+			err = t.Memset(float32(r.ofNothing))
+		case tensor.Float64:
+			err = t.Memset(r.ofNothing)
+		default:
+			err = fmt.Errorf("%s: an input of type %v and shape %v has no elements", r.name, input.Dtype(), input.Shape())
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return gorgonia.NodeFromAny(g.exprgraph, t, gorgonia.WithName(getUniqNodeName("reduce_nothing"))), nil
 }
 
 // keptShape is the input shape with every reduced axis set to 1, which is what

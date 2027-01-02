@@ -5,6 +5,7 @@ import (
 	"hash"
 	"hash/fnv"
 
+	"github.com/chewxy/hm"
 	"github.com/owulveryck/onnx-go"
 	"gorgonia.org/gorgonia"
 	"gorgonia.org/tensor"
@@ -39,6 +40,14 @@ func hashString(op fmt.Stringer) uint32 {
 
 func writeString(h hash.Hash, op fmt.Stringer) {
 	fmt.Fprint(h, op.String())
+}
+
+// typeOf is the type of a node: that of its elements for a scalar.
+func typeOf(dims int, elements hm.Type) hm.Type {
+	if dims == 0 {
+		return elements
+	}
+	return gorgonia.TensorType{Dims: dims, Of: elements}
 }
 
 // denseValue returns v as a dense tensor whose data is laid out contiguously

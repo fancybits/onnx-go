@@ -798,34 +798,29 @@ func TestConstantLoopOutputStaysFoldable(t *testing.T) {
 		"and the fold below it must still fold")
 }
 
-// ---------------------------------------------------------------------------
-// Broadcast axis limit
-// ---------------------------------------------------------------------------
-
-// gorgonia packs a broadcast pattern into a single byte, one nibble per
-// operand, so it can only express axes 0..3. Building the pattern with a higher
-// axis shifts the bit off the byte and the broadcast is silently dropped — the
-// graph would run and return unbroadcast numbers. Newly reachable now that a
-// run-time Expand takes the symbolic path at all.
-func TestExpandBeyondGorgoniaBroadcastAxisLimitFailsLoudly(t *testing.T) {
+// Gorgonia's Broadcast only knows the first 4 dimensions.
+func TestExpandFifthDimension(t *testing.T) {
 	m := g2model(&ir.GraphProto{
 		Name:  "expand_rank5",
-		Input: []*ir.ValueInfoProto{provenanceValueInfo("x", ir.TensorProto_FLOAT, 2, 2, 2, 2, 1)},
+		Input: []*ir.ValueInfoProto{provenanceValueInfo("x", ir.TensorProto_FLOAT, 1, 2, 1, 1, 1)},
 		Initializer: []*ir.TensorProto{
-			int64Init("newshape", []int64{5}, []int64{2, 2, 2, 2, 3}),
+			int64Init("newshape", []int64{5}, []int64{1, 2, 1, 1, 3}),
 		},
 		Node: []*ir.NodeProto{
 			{OpType: "Expand", Input: []string{"x", "newshape"}, Output: []string{"expanded"}},
 		},
-		Output: []*ir.ValueInfoProto{provenanceValueInfo("expanded", ir.TensorProto_FLOAT, 2, 2, 2, 2, 3)},
+		Output: []*ir.ValueInfoProto{provenanceValueInfo("expanded", ir.TensorProto_FLOAT, 1, 2, 1, 1, 3)},
 	})
 
 	backend, model := buildProvenanceModel(t, m)
 	require.NoError(t, model.SetInput(0, tensor.New(
-		tensor.WithShape(2, 2, 2, 2, 1),
-		tensor.WithBacking(make([]float32, 16)))))
+		tensor.WithShape(1, 2, 1, 1, 1),
+		tensor.WithBacking([]float32{5, 6}))))
 
-	err := backend.Run()
-	require.Error(t, err, "a broadcast gorgonia cannot express must not be attempted")
-	assert.Contains(t, err.Error(), "exceeds gorgonia's limit")
+	require.NoError(t, backend.Run())
+	outs, err := model.GetOutputTensors()
+	require.NoError(t, err)
+	require.Len(t, outs, 1)
+	assert.Equal(t, tensor.Shape{1, 2, 1, 1, 3}, outs[0].Shape())
+	assert.Equal(t, []float32{5, 5, 5, 6, 6, 6}, outs[0].Data())
 }

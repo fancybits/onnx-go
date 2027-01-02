@@ -26,26 +26,21 @@ func expandBoolModel() *ir.ModelProto {
 	})
 }
 
-// Expand's runtime/symbolic path broadcasts via a Hadamard product against a
-// ones tensor, which only typechecks for numeric dtypes. A bool graph input
-// bound at run time cannot take the constant fast path, so it used to reach
-// gorgonia's multiply and fail deep in the tape with an opaque typeclass
-// error ("Type bool is not a member of Number"). It must instead fail
-// loudly and specifically at build time.
-func TestExpandRuntimeBoolFailsLoudly(t *testing.T) {
+// Gorgonia's Broadcast only works for numbers.
+func TestExpandRuntimeBool(t *testing.T) {
 	backend, model := buildProvenanceModel(t, expandBoolModel())
-	require.NoError(t, model.SetInput(0, tensor.New(
-		tensor.WithShape(1), tensor.WithBacking([]bool{true}))))
-
-	err := backend.Run()
-	require.Error(t, err, "runtime bool expansion is not supported and must fail, not silently misbehave")
-	assert.Contains(t, err.Error(), "expand: runtime bool expansion is not supported (symbolic path is numeric-only)")
+	for _, v := range []bool{true, false} {
+		require.NoError(t, model.SetInput(0, tensor.New(
+			tensor.WithShape(1), tensor.WithBacking([]bool{v}))))
+		require.NoError(t, backend.Run())
+		outs, err := model.GetOutputTensors()
+		require.NoError(t, err)
+		require.Len(t, outs, 1)
+		assert.Equal(t, []bool{v, v, v}, outs[0].Data())
+	}
 }
 
-// The same bool input against a constant target shape can still take the
-// constant fast path when the data itself is a genuine compile-time
-// constant (an initializer, not a graph input) — that path is unaffected by
-// the new symbolic-path guard.
+// The same with constants only, which are folded.
 func TestExpandConstantBoolStillWorks(t *testing.T) {
 	m := g2model(&ir.GraphProto{
 		Name: "expand_bool_const",

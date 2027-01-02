@@ -1,7 +1,6 @@
 package gorgonnx
 
 import (
-	"errors"
 	"fmt"
 	"hash"
 
@@ -37,11 +36,7 @@ func (m *minMax) apply(g *Graph, ns ...*Node) error {
 	for _, child := range children[1:] {
 		x, y, err := ggnBroadcast(output, child.gorgoniaNode)
 		if err != nil {
-			var notImpl *onnx.ErrNotImplemented
-			if errors.As(err, &notImpl) {
-				notImpl.Operator = m.name
-			}
-			return err
+			return fmt.Errorf("%s: %w", m.name, err)
 		}
 		if output, err = gorgonia.ApplyOp(&minMaxOp{max: m.max}, x, y); err != nil {
 			return err

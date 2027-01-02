@@ -244,13 +244,10 @@ func (c *cast) apply(g *Graph, ns ...*Node) error {
 		return nil
 	}
 
-	// Create a tensor type with the target dtype
-	tt := gorgonia.TensorType{Dims: input.Dims(), Of: c.to}
-
 	// Create the cast operation node with explicit type and shape
 	op := &castOp{to: c.to}
 	n.gorgoniaNode = gorgonia.NewUniqueNode(
-		gorgonia.WithType(tt),
+		gorgonia.WithType(typeOf(input.Dims(), c.to)),
 		gorgonia.WithOp(op),
 		gorgonia.WithChildren(gorgonia.Nodes{input}),
 		gorgonia.In(g.exprgraph),

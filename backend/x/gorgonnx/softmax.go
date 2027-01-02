@@ -30,6 +30,9 @@ func (s *stableSoftmax) apply(g *Graph, ns ...*Node) error {
 	}
 	x := children[0].gorgoniaNode
 	rank := len(x.Shape())
+	if x.Shape().TotalSize() == 0 {
+		return (&identity{}).apply(g, ns...)
+	}
 
 	// Before opset 13 the axis only said where to split the shape in two, and
 	// everything from there on was normalized together. Since then it names

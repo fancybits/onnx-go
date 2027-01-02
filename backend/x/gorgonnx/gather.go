@@ -243,9 +243,8 @@ func (g *gather) apply(gg *Graph, ns ...*Node) error {
 	}
 
 	outputShape := gatherOutputShape(dataShape, op.indicesShape, axis)
-	tt := gorgonia.TensorType{Dims: len(outputShape), Of: dataNode.gorgoniaNode.Dtype()}
 	n.gorgoniaNode = gorgonia.NewUniqueNode(
-		gorgonia.WithType(tt),
+		gorgonia.WithType(typeOf(len(outputShape), dataNode.gorgoniaNode.Dtype())),
 		gorgonia.WithOp(op),
 		gorgonia.WithChildren(children_nodes),
 		gorgonia.In(gg.exprgraph),

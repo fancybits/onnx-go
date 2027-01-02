@@ -23,10 +23,18 @@ func (tx *TensorProto) Tensor() (tensor.Tensor, error) {
 		return nil, err
 	}
 	var size = make([]int, len(tx.Dims))
+	empty := false
 	for i := range tx.Dims {
+		if tx.Dims[i] < 0 {
+			return nil, errors.Wrapf(ErrCorruptedData, "dimensions %v", tx.Dims)
+		}
 		size[i] = int(tx.Dims[i])
+		empty = empty || size[i] == 0
 	}
 	opts := []tensor.ConsOpt{tensor.WithShape(size...), tensor.Of(dt)}
+	if empty {
+		return tensor.New(opts...), nil // there is no data to find
+	}
 	var consopts []tensor.ConsOpt
 	switch dt {
 	case tensor.Bool:
